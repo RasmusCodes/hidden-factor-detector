@@ -110,9 +110,20 @@ def multi_ols(Y: np.ndarray, X: np.ndarray, add_const: bool = True) -> dict:
     return out
 
 
+def safe_lstsq(X: np.ndarray, y: np.ndarray, rcond: float = 1e-10) -> np.ndarray:
+    """QR least squares that returns NaN (instead of dividing by ~0) when X is rank-deficient,
+    e.g. a factor that is identically zero inside a window."""
+    Q, R = la.householder_qr(X)
+    d = np.abs(np.diag(R))
+    if d.size == 0 or d.min() <= rcond * max(d.max(), 1e-300):
+        return np.full(X.shape[1], np.nan)
+    return la.solve_triangular(R, Q.T @ y, lower=False)
+
+
 def rolling_ols(y: np.ndarray, X: np.ndarray, window: int, step: int = 1, add_const: bool = True,
                 min_obs: int | None = None) -> tuple[np.ndarray, np.ndarray]:
-    """Rolling-window OLS slopes. Returns (end indices, params array (n_windows x p))."""
+    """Rolling-window OLS slopes. Returns (end indices, params array (n_windows x p)); windows
+    with rank-deficient regressors get NaN parameters."""
     y = np.asarray(y, dtype=float)
     X = np.asarray(X, dtype=float)
     if X.ndim == 1:
@@ -125,6 +136,6 @@ def rolling_ols(y: np.ndarray, X: np.ndarray, window: int, step: int = 1, add_co
         if ok.sum() < max(min_obs, XX.shape[1] + 2):
             continue
         Xm = np.column_stack([np.ones(ok.sum()), XX[ok]]) if add_const else XX[ok]
-        params.append(la.lstsq(Xm, yy[ok]))
+        params.append(safe_lstsq(Xm, yy[ok]))
         ends.append(end - 1)
     return np.array(ends), np.array(params)
