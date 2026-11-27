@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hfd"
+version = "0.1.0"
+description = "Hidden Factor Detector: from-scratch PCA / factor-model engine for discovering latent drivers of portfolio returns"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = ["numpy", "scipy", "pandas", "pyarrow"]
+
+[project.optional-dependencies]
+dev = ["pytest", "scikit-learn", "statsmodels"]
+app = ["streamlit", "plotly"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
