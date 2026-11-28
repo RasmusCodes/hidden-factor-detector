@@ -1,0 +1,13 @@
+asset,weight,sector
+Chips,10,Tech
+Hardw,8,Tech
+Softw,10,Tech
+Util,8,Utilities
+ElcEq,8,Industrials
+Oil,8,Energy
+Banks,10,Financials
+Drugs,8,Health
+Food,8,Staples
+Rtail,8,Discretionary
+RlEst,6,Real estate
+Aero,8,Industrials

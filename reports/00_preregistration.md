@@ -221,6 +221,19 @@ placebo period is the guard against circularity.
 
 ## Deviations
 
-None yet. Implementation shortcuts that are needed for run time and do not depend on outcomes
+Implementation shortcuts that are needed for run time and do not depend on outcomes
 (e.g. computing only the top eigenpairs where only those enter a statistic) are allowed if they
 give the same numbers up to numerical tolerance; they are documented in the experiment notes.
+
+### Addendum 1 (2026-11-27, during the data build, before any experiment was run)
+
+- RATES: the Fed GSW file has the 9- and 10-year zero yields only from 1971-08-16 (the curve is
+  fitted to shorter maturities before that), not from 1961-06 as written in section 0. The
+  pre-registered definition is kept; RATES therefore starts 1971-08-17, and identification windows
+  that start earlier use F_long without RATES (same rule as for RMW/CMA). Check: the series
+  correlates 0.94 with a 10-year par-bond return built from FRED DGS10 (1971-2026).
+- MKT, SMB, HML before 1963-07 come from the Fama-French 3-factor daily file (the cached 5-factor
+  file starts 1963-07); Mkt-RF is identical in both files on the overlap (max difference 0.0).
+  SMB/HML from 1963-07 onward are the 5-factor versions, as pre-registered.
+- The risk-free rate after the end of the French file (2026-09-30) is the FRED 3-month bill
+  (DGS3MO / 252); it only affects MKT_SPY and RATES in 2026-10..11 (dashboard, not the tests).
