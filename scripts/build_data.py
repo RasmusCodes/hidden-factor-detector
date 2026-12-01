@@ -160,6 +160,14 @@ def main() -> None:
     trading = fr.index.union(spy.dropna().index)
     lib = lib.loc[lib.index.isin(trading)].sort_index()
     lib = lib.loc["1926-07-01":]
+    # days on which stocks traded but the bond market was closed (Columbus Day, Veterans Day...):
+    # the 10y zero price is unchanged, so its return is 0 (the next bond day's return spans both
+    # days, with the roll-down measured in calendar time); the excess return is then -RF.
+    z_days = (lib.index >= z10.index.min()) & (lib.index <= z10.index.max())
+    z_full = z10.reindex(lib.index)
+    z_full[z_days & z_full.isna()] = 0.0
+    lib["RATES"] = z_full - lib["RF"]
+    manifest["checks"]["rates_zero_filled_days"] = int((z_days & z10.reindex(lib.index).isna()).sum())
     lib.to_parquet(PROCESSED / "factors_daily.parquet")
     monthly = fl.to_monthly(lib.drop(columns=["RF"]), min_days=10)
     monthly["RF"] = fl.to_monthly(lib[["RF"]], min_days=10)["RF"]
