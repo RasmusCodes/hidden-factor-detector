@@ -141,6 +141,18 @@ def test_nw_mean_test_matches_statsmodels():
     assert got["se"] == pytest.approx(ref.bse[0], rel=1e-10)
 
 
+def test_logit_matches_statsmodels():
+    import statsmodels.api as sm
+    rng = np.random.default_rng(8)
+    X = rng.standard_normal((500, 2))
+    p = 1 / (1 + np.exp(-(-1.0 + X @ np.array([0.8, -0.5]))))
+    y = (rng.random(500) < p).astype(float)
+    ref = sm.Logit(y, sm.add_constant(X)).fit(disp=0)
+    got = stats.logit_fit(X, y)
+    np.testing.assert_allclose(got, ref.params, rtol=1e-7)
+    np.testing.assert_allclose(stats.logit_predict(got, X), ref.predict(sm.add_constant(X)), rtol=1e-7)
+
+
 def test_auc_holm_drawdown_cvar_clark_west_jennrich():
     from sklearn.metrics import roc_auc_score
     from statsmodels.stats.multitest import multipletests

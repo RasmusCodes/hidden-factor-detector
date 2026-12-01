@@ -94,32 +94,41 @@ def project_capped_simplex(y: np.ndarray, ub: float | np.ndarray, total: float =
 
 
 def project_feasible(y: np.ndarray, ub: float, groups: np.ndarray | None = None, group_cap: float | None = None,
-                     n_cycles: int = 200, tol: float = 1e-12) -> np.ndarray:
-    """Projection onto {sum w = 1, 0 <= w <= ub, group sums <= cap} by Dykstra's algorithm
-    (alternating projections with correction terms converge to the exact projection)."""
+                     iters: int = 100) -> np.ndarray:
+    """Exact Euclidean projection onto {sum w = 1, 0 <= w <= ub, sum_{i in g} w_i <= cap}.
+
+    KKT: w_i = clip(y_i - tau - mu_g(i), 0, ub) with mu_g >= 0 positive only for groups at their
+    cap. For a group at its cap, tau + mu_g equals tau_g*, the threshold at which the group alone
+    sums to the cap; so the effective threshold of group g is max(tau, tau_g*). The tau_g* are found
+    by one vectorised bisection over all groups, then tau by bisection on the budget."""
     if groups is None or group_cap is None:
         return project_capped_simplex(y, ub)
-    labels, inv = np.unique(groups, return_inverse=True)
-    sizes = np.bincount(inv)
-    x = y.astype(float).copy()
-    p = np.zeros_like(x)
-    q = np.zeros_like(x)
-    a = project_capped_simplex(x, ub)
-    if np.all(np.bincount(inv, weights=a) <= group_cap + 1e-12):
-        return a                                   # group caps inactive: one projection suffices
-    for _ in range(n_cycles):
-        a = project_capped_simplex(x + p, ub)
-        p = x + p - a
-        b = a + q
-        sums = np.bincount(inv, weights=b)
-        excess = np.maximum(sums - group_cap, 0.0)
-        b_proj = b - (excess / sizes)[inv]
-        q = a + q - b_proj
-        done = np.max(np.abs(b_proj - x)) < tol
-        x = b_proj
-        if done:
+    y = np.asarray(y, dtype=float)
+    _, inv = np.unique(groups, return_inverse=True)
+    G = inv.max() + 1
+    # tau_g*: sum_{i in g} clip(y_i - tau_g, 0, ub) = cap (or -inf if the group can never exceed it)
+    lo = np.full(G, float(np.min(y - ub)) - 1.0)
+    hi = np.full(G, float(np.max(y)) + 1.0)
+    for _ in range(iters):
+        mid = 0.5 * (lo + hi)
+        s = np.bincount(inv, weights=np.clip(y - mid[inv], 0.0, ub), minlength=G)
+        big = s > group_cap
+        lo = np.where(big, mid, lo)
+        hi = np.where(big, hi, mid)
+    tau_g = 0.5 * (lo + hi)
+    can_exceed = np.bincount(inv, weights=np.full(len(y), ub), minlength=G) > group_cap
+    tau_g = np.where(can_exceed, tau_g, -np.inf)
+    tg = tau_g[inv]
+    lo_t, hi_t = float(np.min(y - ub)) - 1.0, float(np.max(y)) + 1.0
+    for _ in range(iters):
+        tau = 0.5 * (lo_t + hi_t)
+        if np.clip(y - np.maximum(tau, tg), 0.0, ub).sum() > 1.0:
+            lo_t = tau
+        else:
+            hi_t = tau
+        if hi_t - lo_t < 1e-16:
             break
-    return a                                       # box + budget exact, groups within tolerance
+    return np.clip(y - np.maximum(0.5 * (lo_t + hi_t), tg), 0.0, ub)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -170,10 +179,12 @@ def erc(rm: RiskModel, budgets: np.ndarray | None = None, tol: float = 1e-10, ma
 
 
 def max_enb(rm: RiskModel, ub: float = 0.05, groups: np.ndarray | None = None, group_cap: float | None = None,
-            starts: list[np.ndarray] | None = None, max_iter: int = 400, tol: float = 1e-10) -> tuple[np.ndarray, float]:
+            starts: list[np.ndarray] | None = None, max_iter: int = 300, tol: float = 1e-7,
+            patience: int = 10) -> tuple[np.ndarray, float]:
     """PCA risk budgeting: maximise the entropy of the k+1 risk buckets (k principal factors + total
     specific risk) over the long-only feasible set, by projected gradient ascent with Armijo
-    backtracking from each start; the best end point is returned with its ENB.
+    backtracking from each start; the best end point is returned with its ENB. A start stops when
+    the entropy gained over the last `patience` iterations is below `tol` (or after max_iter).
 
     Gradient: dH/dc_j = -(log p_j + H) / C, dc_j/dw = 2 lam_j f_j v_j (factors), 2 d * w (specific).
     """
@@ -197,6 +208,7 @@ def max_enb(rm: RiskModel, ub: float = 0.05, groups: np.ndarray | None = None, g
         w = project_feasible(np.asarray(w0, dtype=float), ub, groups, group_cap)
         H, c, C, p = entropy(w)
         step = 1.0 / n
+        hist = [H]
         for _ in range(max_iter):
             g = grad(w, c, C, p, H)
             accepted = False
@@ -210,10 +222,10 @@ def max_enb(rm: RiskModel, ub: float = 0.05, groups: np.ndarray | None = None, g
                 s *= 0.5
             if not accepted:
                 break
-            gain = H_new - H
             w, H, c, C, p = w_new, H_new, c_new, C_new, p_new
             step = s
-            if gain < tol:
+            hist.append(H)
+            if len(hist) > patience and hist[-1] - hist[-1 - patience] < tol:
                 break
         if H > best_H:
             best_w, best_H = w, H

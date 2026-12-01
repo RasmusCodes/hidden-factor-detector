@@ -125,6 +125,38 @@ def jennrich(R1: np.ndarray, n1: int, R2: np.ndarray, n2: int) -> dict:
     return {"chi2": chi2, "df": df, "p": float(sps.chi2.sf(chi2, df))}
 
 
+def logit_fit(X: np.ndarray, y: np.ndarray, add_const: bool = True, max_iter: int = 100,
+              tol: float = 1e-10) -> np.ndarray:
+    """Logistic regression by iteratively reweighted least squares (Newton-Raphson):
+    b <- b + (X'WX)^-1 X'(y - p), W = diag(p(1-p)). Returns coefficients (intercept first)."""
+    X = np.asarray(X, dtype=float)
+    if X.ndim == 1:
+        X = X[:, None]
+    if add_const:
+        X = np.column_stack([np.ones(len(X)), X])
+    y = np.asarray(y, dtype=float)
+    b = np.zeros(X.shape[1])
+    for _ in range(max_iter):
+        eta = np.clip(X @ b, -35, 35)
+        p = 1.0 / (1.0 + np.exp(-eta))
+        W = np.clip(p * (1 - p), 1e-12, None)
+        H = (X * W[:, None]).T @ X
+        step = la.cho_solve(la.cholesky(0.5 * (H + H.T)), X.T @ (y - p))
+        b = b + step
+        if np.max(np.abs(step)) < tol:
+            break
+    return b
+
+
+def logit_predict(b: np.ndarray, X: np.ndarray, add_const: bool = True) -> np.ndarray:
+    X = np.asarray(X, dtype=float)
+    if X.ndim == 1:
+        X = X[:, None]
+    if add_const:
+        X = np.column_stack([np.ones(len(X)), X])
+    return 1.0 / (1.0 + np.exp(-np.clip(X @ b, -35, 35)))
+
+
 def max_drawdown(returns: np.ndarray) -> float:
     """Maximum drawdown (negative number) of a series of simple returns, starting at value 1."""
     v = np.cumprod(1.0 + np.asarray(returns, dtype=float))
