@@ -156,3 +156,8 @@ def test_shock_simulator():
     assert out["predicted"] == pytest.approx(1.2 * (1.01 ** n - 1) + 0.5 * (0.998 ** n - 1))
     tab = shocks.all_episodes(betas, F)
     assert "COVID crash 2020" in tab.index
+    assert tab.loc["COVID crash 2020", "predicted"] == pytest.approx(out["predicted"])
+    F2 = F.copy()
+    F2.loc[F2.index[:5], "RATES"] = np.nan                  # a factor without data -> incomplete
+    tab2 = shocks.all_episodes(betas, F2)
+    assert np.isnan(tab2.loc["COVID crash 2020", "predicted"]) and "RATES" in tab2.loc["COVID crash 2020", "factors_missing"]

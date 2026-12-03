@@ -60,12 +60,18 @@ def simulate_episode(betas: pd.Series, F: pd.DataFrame, start: str, end: str,
 
 
 def all_episodes(betas: pd.Series, F: pd.DataFrame, portfolio_returns: pd.Series | None = None) -> pd.DataFrame:
+    """One row per episode. `predicted` is NaN when any factor lacks data for the episode (the
+    prediction would silently drop that factor's contribution); `partial` then gives the sum over
+    the factors that do exist, for reference only."""
     rows = []
     for name, s, e in EPISODES:
         r = simulate_episode(betas, F, s, e, portfolio_returns)
         if r["days"] == 0:
             continue
-        rows.append({"episode": name, "start": s, "end": e, "days": r["days"], "predicted": r["predicted"],
+        complete = not r["missing_factors"]
+        rows.append({"episode": name, "start": s, "end": e, "days": r["days"],
+                     "predicted": r["predicted"] if complete else np.nan,
+                     "partial": np.nan if complete else r["predicted"],
                      "realised": r.get("realised", np.nan),
                      "factors_missing": ", ".join(r["missing_factors"])})
     return pd.DataFrame(rows).set_index("episode") if rows else pd.DataFrame()
