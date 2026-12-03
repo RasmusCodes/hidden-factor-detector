@@ -2,6 +2,7 @@ name: tests
 
 on:
   push:
+    branches: [main]
   pull_request:
 
 jobs:
@@ -26,3 +27,13 @@ jobs:
         run: python -c "import importlib, pkgutil, hfd; [importlib.import_module('hfd.' + m.name) for m in pkgutil.iter_modules(hfd.__path__)]; print('ok')"
       - name: Tests (no licensed data needed; data-dependent tests skip)
         run: python -m pytest -q
+
+  browser-engine:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - name: JavaScript engine vs Python reference values
+        run: node web/test/parity.mjs

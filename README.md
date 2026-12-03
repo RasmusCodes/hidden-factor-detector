@@ -39,6 +39,13 @@ your own holdings and returns CSVs in the sidebar ([docs/csv_format.md](docs/csv
 identified-factor tabs need the factor library, built by `python scripts/build_data.py`
 ([docs/data.md](docs/data.md)); without it the statistical tabs still work.
 
+A static version runs on the web at
+[rasmuscodes.github.io/projects/hidden-factor-detector](https://rasmuscodes.github.io/projects/hidden-factor-detector/):
+`web/` is a dependency-free JavaScript port of the engine (checked against the Python package by
+`node web/test/parity.mjs`, 294 checks) with public data only (Ken French industries and factors, the
+Fed's Treasury curve) and the aggregate research results; CSV files you load there stay in the browser.
+Rebuild it with `python scripts/export_web.py` and copy it to the site with `scripts/sync_website.py`.
+
 Dashboard tabs: portfolio summary; factor exposures with Newey-West errors and variance
 decomposition; statistical factors (factor-count criteria, scree plot with the Marchenko-Pastur edge
 and parallel-analysis thresholds, loading heatmap with varimax/promax, identification of each
@@ -85,7 +92,8 @@ src/hfd/      engine (linalg, pca, nfactors, rotation, subspace, robust, fa, bay
               regression, stats) and portfolio layer (io, factors, exposures, dynamics, qp,
               construction, backtest, shocks, research, paths)
 app/          Streamlit dashboard and Plotly chart builders
-scripts/      data build, experiments, analysis, figures
+web/          static web terminal (JavaScript engine port, SVG charts, public-data bundle, parity test)
+scripts/      data build, experiments, analysis, figures, web export
 tests/        72 tests (engine checked against numpy / scipy / scikit-learn / statsmodels)
 reports/      pre-registration, experiment reports, figures
 samples/      public sample data (Ken French industries)

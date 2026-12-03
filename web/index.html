@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hidden Factor Detector</title>
+<link rel="stylesheet" href="style.css?v=1">
+</head>
+<body>
+<div id="hfd-app">
+  <header class="top">
+    <div>
+      <h1>Hidden Factor Detector</h1>
+      <p class="sub" id="subtitle">Loading...</p>
+    </div>
+  </header>
+  <section class="filters" aria-label="Filters">
+    <label>Data
+      <select id="f-source">
+        <option value="sample">Sample: 49 US industries (Ken French)</option>
+        <option value="upload">Your CSV files (stay in this browser)</option>
+      </select>
+    </label>
+    <label>From <select id="f-start"></select></label>
+    <label>To <select id="f-end"></select></label>
+    <label>Components k <select id="f-k"></select></label>
+    <details class="factor-pick"><summary>Identified factors</summary><div id="f-factors"></div></details>
+  </section>
+  <section id="upload" class="upload" hidden>
+    <label>Returns or prices CSV <input type="file" id="u-returns" accept=".csv,.txt"></label>
+    <label>Holdings CSV <input type="file" id="u-holdings" accept=".csv,.txt"></label>
+    <label>Optional groups CSV (asset, group) <input type="file" id="u-groups" accept=".csv,.txt"></label>
+    <button id="u-load" type="button">Analyse files</button>
+    <p class="note">Files are read in your browser and never uploaded. Formats: wide (date, one column per asset) or long (date, asset, return|price); holdings need an asset column and weight, value or quantity and price, optional sector.</p>
+    <pre id="u-report" class="note"></pre>
+  </section>
+  <nav class="tabs" id="tabs" role="tablist"></nav>
+  <main id="panel"></main>
+  <footer class="foot">Engine: a JavaScript port of the project's Python package, checked against it (294 of 294 parity checks). Public data only: Ken French data library and the Federal Reserve's Treasury zero curve; research results are aggregates.</footer>
+</div>
+<script type="module" src="app.js?v=1"></script>
+</body>
+</html>
