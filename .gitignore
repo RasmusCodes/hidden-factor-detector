@@ -5,8 +5,12 @@ __pycache__/
 .pytest_cache/
 *.egg-info/
 
-# data: row-level CRSP/Yahoo/FRED copies are never committed (licence / redistribution terms)
+# data: row-level CRSP / Yahoo / FRED copies are never committed (licence / redistribution terms)
 /data/
-# large intermediate experiment caches (rebuilt by the scripts)
-/results/**/cache/
 /scratch/
+
+# experiment outputs: per-window / per-month files (CRSP-derived weights, daily series) stay local;
+# the aggregate tables and key numbers are committed
+/results/*
+!/results/tables/
+!/results/key_numbers.json

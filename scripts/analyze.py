@@ -44,6 +44,10 @@ def era_label_year(y: int) -> str | None:
 def e1(key: dict, tag: str = "") -> None:
     w = pd.read_csv(RESULTS / "e1" / f"windows{tag}.csv")
     k = pd.read_csv(RESULTS / "e1" / f"by_k{tag}.csv")
+    k = k[k["Y"].isin(w["Y"])]                      # only windows that finished (runs may be in progress)
+    full = k.groupby("Y")["k"].nunique()
+    k = k[k["Y"].isin(full[full == full.max()].index)]
+    w = w[w["Y"].isin(k["Y"].unique())]
     M1 = k.pivot(index="Y", columns="k", values="M1")
     M2 = k.pivot(index="Y", columns="k", values="M2")
     M3 = k.pivot(index="Y", columns="k", values="M3")

@@ -237,3 +237,20 @@ give the same numbers up to numerical tolerance; they are documented in the expe
   SMB/HML from 1963-07 onward are the 5-factor versions, as pre-registered.
 - The risk-free rate after the end of the French file (2026-09-30) is the FRED 3-month bill
   (DGS3MO / 252); it only affects MKT_SPY and RATES in 2026-10..11 (dashboard, not the tests).
+
+### Addendum 2 (2026-12-03, written after the runs): implementation choices
+
+None of these was made after seeing a test outcome; details in `docs/methods.md`.
+
+- RATES on bond-market holidays (stocks open, no GSW curve): the zero's return is 0 that day and the
+  next bond day carries the two-day move (163 days, 1971-2026). Found in an E1 timing trial, whose
+  output was discarded before the full run.
+- E4 PCA risk budgeting: after a three-month timing trial (run times only), Dykstra's alternating
+  projections were replaced by an exact projection and the stopping rule set to "entropy gain below
+  1e-7 over 10 iterations, at most 300". Same optimum on the trial month (ENB 5.9985 vs 5.9987).
+- E2 robust PCA: principal component pursuit with tolerance 1e-6 and at most 300 iterations.
+- E3 stock-level absorption ratio: membership on the first day of each 500-day window (section 1's
+  window-universe rule).
+- H1-s3 for the predictive density (M2): "within 0.01" applied as written, in nats per day.
+- The Bayesian-FA results file was written with a header that missed one column for the four stock
+  rows; it was repaired (`scripts/repair_bfa_csv.py`) without changing any value.

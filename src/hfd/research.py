@@ -82,12 +82,42 @@ class Checkpoint:
 
     def add(self, row: dict) -> None:
         new = not self.path.exists()
+        if not new:
+            with open(self.path, newline="") as f:
+                header = next(csv.reader(f), [])
+            extra = [c for c in row if c not in header]
+            if extra:                                   # widen the header, keep old rows
+                rows = read_checkpoint(self.path)
+                rows.append({c: row.get(c, "") for c in header + extra})
+                with open(self.path, "w", newline="") as f:
+                    w = csv.DictWriter(f, fieldnames=header + extra)
+                    w.writeheader()
+                    w.writerows(rows)
+                self.done.add(str(row[self.key]))
+                return
+            fields = header
+        else:
+            fields = list(row.keys())
         with open(self.path, "a", newline="") as f:
-            w = csv.DictWriter(f, fieldnames=list(row.keys()))
+            w = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
             if new:
                 w.writeheader()
             w.writerow(row)
         self.done.add(str(row[self.key]))
+
+
+def read_checkpoint(path: Path) -> list[dict]:
+    """Rows of a checkpoint CSV; rows longer than the header keep their extra values as extra_<i>."""
+    out = []
+    with open(path, newline="") as f:
+        r = csv.reader(f)
+        header = next(r, [])
+        for vals in r:
+            d = dict(zip(header, vals))
+            for i, v in enumerate(vals[len(header):]):
+                d[f"extra_{i + 1}"] = v
+            out.append(d)
+    return out
 
 
 def save_json(obj, path: Path) -> None:
