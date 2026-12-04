@@ -63,7 +63,7 @@ export function eigh(A0, { vectors = true, tol = 1e-12, maxSweeps = 100 } = {}) 
         const apq = A[p][q];
         if (Math.abs(apq) < 1e-300) continue;
         const theta = (A[q][q] - A[p][p]) / (2 * apq);
-        const t = (theta >= 0 ? 1 : -1) / (Math.abs(theta) + Math.sqrt(theta * theta + 1));
+        const t = Math.abs(theta) > 1e150 ? 0.5 / theta : (theta >= 0 ? 1 : -1) / (Math.abs(theta) + Math.sqrt(theta * theta + 1));
         const c = 1 / Math.sqrt(t * t + 1), s = t * c;
         for (let k = 0; k < n; k++) { const Ak = A[k], akp = Ak[p], akq = Ak[q]; Ak[p] = c * akp - s * akq; Ak[q] = s * akp + c * akq; }
         const Ap = A[p], Aq = A[q];

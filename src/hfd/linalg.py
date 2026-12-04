@@ -435,12 +435,15 @@ def jacobi_eigh(A: np.ndarray, tol: float = 1e-14, max_sweeps: int = 100) -> tup
 
     Each rotation in the (p, q) plane annihilates A[p, q]: with theta = (a_qq - a_pp)/(2 a_pq),
     t = sign(theta)/(|theta| + sqrt(theta^2 + 1)), c = 1/sqrt(1+t^2), s = t c.
+    The off-diagonal norm is summed directly (not as total minus diagonal, which cancels to about
+    sqrt(eps) * ||A|| and can stall the stopping rule), and for |theta| > 1e150 the rotation uses
+    t = 1/(2 theta) so theta^2 cannot overflow.
     """
     A = np.array(A, dtype=float, copy=True)
     n = A.shape[0]
     V = np.eye(n)
     for _ in range(max_sweeps):
-        off = math.sqrt(float(np.sum(A * A) - np.sum(np.diag(A) ** 2)))
+        off = math.sqrt(2.0 * float(np.sum(np.triu(A, 1) ** 2)))
         if off <= tol * math.sqrt(float(np.sum(A * A))):
             break
         for p in range(n - 1):
@@ -449,7 +452,10 @@ def jacobi_eigh(A: np.ndarray, tol: float = 1e-14, max_sweeps: int = 100) -> tup
                 if abs(apq) < 1e-300:
                     continue
                 theta = (A[q, q] - A[p, p]) / (2.0 * apq)
-                t = (1.0 if theta >= 0 else -1.0) / (abs(theta) + math.sqrt(theta * theta + 1.0))
+                if abs(theta) > 1e150:
+                    t = 0.5 / theta
+                else:
+                    t = (1.0 if theta >= 0 else -1.0) / (abs(theta) + math.sqrt(theta * theta + 1.0))
                 c = 1.0 / math.sqrt(t * t + 1.0)
                 s = t * c
                 ap = A[:, p].copy()

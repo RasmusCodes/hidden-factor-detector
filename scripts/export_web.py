@@ -189,10 +189,11 @@ def main() -> None:
     }
     (WEB / "data").mkdir(parents=True, exist_ok=True)
     txt = json.dumps(clean(bundle), separators=(",", ":"), allow_nan=False)
-    (WEB / "data" / "bundle.js").write_text("export const BUNDLE = " + txt + ";\n", encoding="utf-8")
+    (WEB / "data" / "bundle.js").write_text("export const BUNDLE = " + txt + ";\n", encoding="utf-8", newline="\n")
     (WEB / "test").mkdir(parents=True, exist_ok=True)
     gold = golden(X, F, groups, hold)
-    (WEB / "test" / "golden.json").write_text(json.dumps(clean_full(gold), indent=1, allow_nan=False), encoding="utf-8")
+    (WEB / "test" / "golden.json").write_text(json.dumps(clean_full(gold), indent=1, allow_nan=False), encoding="utf-8",
+                                              newline="\n")
     print("bundle", round(len(txt) / 1e6, 2), "MB;", len(episodes), "episodes; golden keys", list(gold))
 
 
