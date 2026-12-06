@@ -77,3 +77,40 @@ effect of the opposite sign. On industries it holds in every era.
   risk (+0.6%): those factors carry little of an equal-weighted book's variance, which is almost
   all market risk. Hidden-factor neutrality matters for concentrated or tilted books (see the C1
   sample portfolio), not for broad ones.
+
+## Correction, 2026-12-04: CRSP delisting returns
+
+Re-run 2026-12-05. Until 2026-12-04 the CRSP daily panel these runs read booked CRSP's monthly
+delisting return on the day after a stock's last trade. That return is measured from the last
+month-end price, so the move from the month-end to the last trade, already in the daily returns, was
+counted twice. The corrected panel books CRSP's daily delisting return (`crsp.dsedelist`), measured
+from the last trade.
+
+No changed day falls inside a formation window, so the target weights and the ex-ante numbers are
+unchanged; what changes is the return booked when a held stock delists. The simulations and the
+analysis were re-run on both panels. The archived panel reproduces every number above exactly; the
+corrected panel changes these:
+
+| Number | Published | Corrected |
+|---|---|---|
+| Return (net, 10 bp): CW, MV, PRB, FC | 10.6%, 10.9%, 9.1%, 12.0% | 10.5%, 10.7%, 9.0%, 11.9% |
+| Sharpe (net 10 bp): MV, PRB, FC | 0.63, 0.38, 0.50 | 0.62, 0.37, 0.49 |
+| Sharpe (net 25 bp): MV, ERC, PRB | 0.56, 0.57, 0.27 | 0.55, 0.56, 0.26 |
+| Max drawdown: CW, MV, PRB | -54.7%, -34.2%, -46.7% | -54.8%, -34.7%, -46.6% |
+| H4 PRB vs EW, 95% CI | [-0.220, -0.100] | [-0.219, -0.101] |
+| H4-s2 MV vs PRB | -0.321 (-27.4%) | -0.321 (-27.5%) |
+| By era, stocks MV vs PRB: A, C, D | -0.445, -0.220, -0.225 | -0.444, -0.221, -0.226 |
+| By era, stocks PRB vs EW: B | +0.061 (p 0.001) | +0.060 (p 0.001) |
+
+Everything else above is unchanged at the precision shown: every volatility, H4 itself (-0.160,
+-14.8%), every p-value and verdict, and the industry results (Ken French data). No conclusion changes.
+
+For the stocks these books held, the old booking mostly overstated the delisting-day return (typically
+acquisitions, where the stock had risen between the month-end and its last trade), so all six books
+lose a little return. Minimum variance loses most because its concentrated positions included several
+of them. The largest changes were Time Warner on 2001-01-12 (+33.4% booked before, -2.1% now), Quaker
+Oats on 2001-08-03 (+16.2%, 0.0%), Twitter on 2022-10-28 (+23.6%, +0.9%) and Anheuser-Busch on
+2008-11-18 (+13.5%, +2.1%). The last falls inside minimum variance's 2007-12 to 2009-03 drawdown, which
+deepens from -34.2% to -34.7%. On 2026-12-05 `results/` (tables and key numbers), the figures and
+the web terminal's data bundle were regenerated from the corrected run; the body of this report keeps
+the original numbers, and the table above gives the corrected ones.

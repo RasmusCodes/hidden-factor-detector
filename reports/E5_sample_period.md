@@ -57,3 +57,19 @@ holds on industries.
 - PCA risk budgeting beats equal weight on volatility under every window length and k, but on
   stocks not in 1980-1999, and its advantage over asset-level risk parity flips sign around 2000.
   Minimum variance stays the lowest-volatility book in every era.
+
+## Correction, 2026-12-04: CRSP delisting returns
+
+Re-run 2026-12-05 on the corrected CRSP panel (daily instead of monthly delisting returns; see the
+correction at the end of [E4](E4_diversification.md)). Numbers above that change:
+
+| Number | Published | Corrected |
+|---|---|---|
+| H4 stocks, era B | +0.061 (p 0.001) | +0.060 (p 0.001) |
+| H4-s2 stocks, eras A, C, D | -0.445, -0.220, -0.225 | -0.444, -0.221, -0.226 |
+| E4 with 504-day covariance, PRB vs ERC | +0.011 (n.s.) | +0.012 (n.s.) |
+
+Every period-robustness verdict is unchanged. E1, E2 and the stock-level E3 test (H3-s1) also read
+the panel, but their numbers move only beyond the precision the reports show (for example H2's t
+4.930 -> 4.932 and H3-s1's Clark-West t -1.607 -> -1.613), so those reports and the summary stand as
+written.
