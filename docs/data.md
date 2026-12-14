@@ -1,41 +1,109 @@
 # Data: sources, coverage, gaps
 
-No data was downloaded for this project. `scripts/build_data.py` reads copies that other projects
-on the author's machine had already fetched, and records each source file's SHA-256 in
-`data/processed/manifest.json`. Set `HFD_SOURCES` to point at another folder that has the same
-layout.
+Two kinds of data feed the factor library:
 
-| Data | Source (as cached) | Span | Used for | In the repository? |
+- **Public sources**, downloaded by `scripts/refresh_data.py` (module `hfd.sources`) into
+  `data/raw/public`. Each one's robots.txt allows these paths (checked 2026-12-09). Requests carry a
+  generic User-Agent.
+- **Local-only caches** that sibling projects on the author's machine fetched earlier (CRSP via WRDS,
+  Yahoo), read in place and never redistributed. Set `HFD_SOURCES` to point at another folder with the
+  same layout.
+
+`hfd.build.build` (run by the refresh, or alone by `scripts/build_data.py`) writes `data/processed/`
+and `data/processed/manifest.json`: every source file with its SHA-256, end date and download status,
+`series_end` (one row per source with its last observation; shown in the dashboard and the web
+terminal), each factor's first and last date, and the checks below.
+
+## Public sources (build of 2026-12-14)
+
+| Data | Source and file | Span | Feeds | In the repository? |
 |---|---|---|---|---|
-| CRSP daily and monthly stock file, S&P 500 ever-members, point-in-time membership, delisting returns | WRDS (via the statarb project's build) | 1962-01 .. 2024-12 | E1-E5 | No (licensed) |
-| Fama-French 3 and 5 factors, momentum, daily | Ken French data library | 1926-07 .. 2026-09 | factor library, E3 target | No (rebuild) |
-| 49 industry portfolios, daily, value-weighted; industry market caps | Ken French data library | 1926-07 .. 2026-09 | E3, E4 replication, sample | sample only (2016-2026) |
-| Gurkaynak-Sack-Wright zero-coupon yields | Federal Reserve | 1961 (10y from 1971-08) .. 2026-11 | RATES | No |
-| BAA10Y, T10YIE, DGS3MO | FRED | 1986 / 2003 / 1981 .. 2026-11 | CREDIT, INFLATION, risk-free after 2026-09 | No |
-| SPY, IWF, IWD, WTI front-month | Yahoo (contagion-lab cache) | 1999/2000 .. 2026-11-12 | MKT_SPY, GROWTH, OIL | No |
-| S&P 500 current/recent members' daily returns + GICS sub-industries | Yahoo + Wikipedia (statarb free panel) | 1995 .. 2026-11-12 | themes, GICS sector factors, C1, local sample | No |
-| EIA-861M electricity retail sales | EIA (industrial-intelligence cache) | 2010 .. 2026-08 | ELEC_DEMAND_YOY (monthly, descriptive) | No |
+| Fama-French 3 and 5 factors, momentum, daily | [Ken French data library](https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/data_library.html) zips | 1926-07 .. 2026-10-30 | MKT, SMB, HML, RMW, CMA, MOM, RF | No (refresh downloads it) |
+| 49 industry portfolios, daily, value-weighted | same | 1926-07 .. 2026-10-30 | E3, sample, industry factors (ENERGY_EQ, SEMIS_EQ and the failed candidates) | sample only (2016 on) |
+| 6 size x book-to-market portfolios, daily | same | 1926-07 .. 2026-10-30 | GROWTH_BM (big low-B/M minus big high-B/M) | No |
+| Gurkaynak-Sack-Wright zero-coupon yields | [Federal Reserve](https://www.federalreserve.gov/data/nominal-yield-curve.htm) `feds200628.csv` | 10y from 1971-08 .. 2026-12-04 | RATES | No |
+| Daily par yield curve, nominal and real (TIPS) | [U.S. Treasury](https://home.treasury.gov/policy-issues/financing-the-government/interest-rate-statistics), one CSV per year from 2003 | 2003-01 .. 2026-12-11 | INFL_TSY (10y nominal minus 10y real); RF after the French data (3-month bill) | No |
+| Cushing WTI spot price, daily | [EIA](https://www.eia.gov/dnav/pet/hist/RWTCD.htm) `RWTCd.xls` | 1986-01 .. 2026-12-08 | OIL_EIA | No |
+| Retail electricity sales by state, monthly | [EIA-861M](https://www.eia.gov/electricity/data/eia861m/) `sales_revenue.xlsx` | 2010-01 .. 2026-09 | electricity demand: 12-month log growth of US sales and its monthly change ("news") | No |
+| BAA10Y, T10YIE, DGS3MO | FRED (answers intermittently; a failed fetch keeps the previous copy, and contagion-lab's copy is used if it ends later) | 1986 / 2003 / 1981 .. 2026-12-10 | CREDIT, INFLATION (local only) | No |
+
+The Ken French library is updated once a month, a few weeks after the month closes; the daily
+trading calendar is the French calendar, extended past the last French day with weekdays minus the
+regular NYSE holidays (`hfd.sources.nyse_days`; unscheduled closures are not known there).
+
+## Local-only sources (frozen)
+
+| Data | Source (as cached) | Span | Used for |
+|---|---|---|---|
+| CRSP daily and monthly stock file, S&P 500 ever-members, point-in-time membership, delisting returns | WRDS (via the statarb project's build) | 1962-01 .. 2024-12 | E1-E5 (licensed) |
+| SPY, IWF, IWD, WTI front-month futures | Yahoo (contagion-lab cache) | 1999/2000 .. 2026-11-12 | MKT_SPY, GROWTH, OIL |
+| S&P 500 current/recent members' daily returns + GICS sub-industries | Yahoo + Wikipedia (statarb free panel) | 1995 .. 2026-11-12 | SEMIS, AI_INFRA, POWER, GICS sector factors, C1, local 20-stock sample |
+
+The Yahoo series are not refreshed: Yahoo's robots.txt disallows scripts, and no other allowed source
+is set up. The manifest marks them "not refreshed".
+
+## Public proxies in the web terminal
+
+The web terminal ships public data only. Where the local library uses licensed or Yahoo data, a
+public-domain stand-in ships only if it passed the correlation test written down before any
+correlation was computed ([public_proxies.md](public_proxies.md)): GROWTH_BM (0.82 with IWF - IWD),
+INFL_TSY (1.00 with T10YIE) and OIL_EIA (0.92 with WTI futures) passed; the semiconductor-demand,
+AI-infrastructure and electricity-demand equity stand-ins failed (0.65, 0.70, 0.52) and credit has no
+public-domain candidate, so those stay local-only. The fixed set is `hfd.factors.WEB_FACTORS`.
+
+## Research vintage
+
+The published results (E1-E5, C1) were computed on the build of 2026-11-28, made from copies other
+projects had cached (French data to 2026-09-30, the Fed curve and FRED to 2026-11-10/12). That build is
+kept unchanged in `data/vintages/research-2026-11-28` (local; `VINTAGE.txt` lists its SHA-256 hashes);
+a refresh never touches it. Set `HFD_PROCESSED` to that folder to rerun the experiments on it.
+
+What the first refresh (2026-12-14) changed against the vintage, on common dates:
+
+- The French library moved to a new CRSP vintage (202610) and revised its history: factor values moved
+  by at most 0.54 percentage points (RMW) on some day, on hundreds to a few thousand days per factor;
+  some industry returns moved by several points on single days (for example "Other" on 1983-03-21 by
+  8 points, Telcm on 2026-08-07 by 7). The new and old series still correlate 0.99999 (Chips, 2016 on).
+- RATES, CREDIT and INFLATION: the 2026-11-28 build dropped bond-market moves on days the stock
+  market was closed (Good Friday 1996-04-05, the bond days in the stock-market closure after
+  2001-09-11, Good Fridays 2012 and 2023, and so on). The new build carries such a move into the next stock-market day
+  (`hfd.sources.on_calendar`), so RATES on 1996-04-08 is -2.56% instead of -0.41%; 35 RATES days and 8
+  days each of CREDIT and INFLATION changed.
+- RF after the old French end (October 2026) is now the French RF instead of the FRED 3-month bill.
+
+## Checks recorded in the manifest
+
+- The FF5 and FF3 market factors agree exactly where both exist.
+- No gap longer than 10 days inside any daily public source since 2003 (largest: EIA WTI 8 days).
+- Non-positive WTI prices (only 2020-04-20, -36.98) are treated as missing; the next return is
+  measured from the last positive price, so OIL_EIA has -51% on 2020-04-21.
+- Days inside a series' span with no observation get a zero move (the next observation carries it):
+  RATES 163 days (bond-market holidays), INFL_TSY 45, INFLATION 45, CREDIT 91, OIL_EIA 782 (mostly
+  EIA gaps in 1994-2005; one to three a year since 2016).
+- At each refresh: no factor or output file lost, no end date moved backwards, revisions measured.
 
 ## Known gaps and biases
 
-- No CRSP after 2024-12-31, so the stock-level research ends there; industry-level work runs to
-  2026-09-30.
+- No CRSP after 2024-12-31, so the stock-level research ends there; industry-level work runs to the
+  last French month.
 - The GSW 10-year yield starts 1971-08-16 (pre-registration addendum 1): earlier identification
   windows go without RATES.
-- Credit from 1986, inflation from 2003, growth from 2000: older windows simply do not have them.
+- Credit from 1986, inflation from 2003, growth (IWF - IWD) from 2000: older windows simply do not
+  have them.
 - The Yahoo panel contains only stocks that are (or recently were) S&P 500 members, so anything
   built from it (the theme baskets, the GICS sector factors, case study C1) is survivorship-biased.
   It is used to describe present-day risk, never to backtest.
 - AI_INFRA and POWER are named lists chosen with 2026 knowledge (hindsight). They are frozen in the
   pre-registration and in `hfd/factors.py`.
 - Bond-market holidays (stock market open): the 10-year zero's price is unchanged, so RATES = -RF
-  on those 163 days and the next bond day carries the two-day move.
+  on those days and the next bond day carries the two-day move.
 
 ## Rebuild
 
 ```
-python scripts/build_data.py
+python -u scripts/refresh_data.py              # download + build + checks + swap + web bundle
+python scripts/build_data.py                   # build only, from data/raw/public (no downloads)
 ```
 
-writes `data/processed/` (factor library daily and monthly, 49 industries, market, GICS sectors, the
-S&P panel subset, GICS table, manifest) and the samples.
+write `data/processed/` (factor library daily and monthly, electricity demand, 49 industries, market,
+GICS sectors, the S&P panel subset, GICS table, manifest) and the samples.

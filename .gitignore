@@ -8,6 +8,7 @@ __pycache__/
 # data: row-level CRSP / Yahoo / FRED copies are never committed (licence / redistribution terms)
 /data/
 /scratch/
+/logs/
 
 # experiment outputs: per-window / per-month files (CRSP-derived weights, daily series) stay local;
 # the aggregate tables and key numbers are committed

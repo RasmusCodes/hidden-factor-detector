@@ -30,21 +30,62 @@ python -m venv .venv
 .venv\Scripts\activate            # Windows; source .venv/bin/activate elsewhere
 pip install -r requirements.txt
 pip install --no-deps -e .
-python -m pytest                   # 72 tests, about 3 minutes
+python -m pytest                   # 85 tests, about 3 minutes
+python -u scripts/refresh_data.py  # download the public data and build the factor library
 streamlit run app/dashboard.py --server.port 8897
 ```
 
 The dashboard opens with a public sample (Ken French 49 industries, a 12-industry holding). Upload
 your own holdings and returns CSVs in the sidebar ([docs/csv_format.md](docs/csv_format.md)). The
-identified-factor tabs need the factor library, built by `python scripts/build_data.py`
-([docs/data.md](docs/data.md)); without it the statistical tabs still work.
+identified-factor tabs need the factor library (see [Refreshing the data](#refreshing-the-data) and
+[docs/data.md](docs/data.md)); without it the statistical tabs still work.
 
 A static version runs on the web at
 [rasmuscodes.github.io/projects/hidden-factor-detector](https://rasmuscodes.github.io/projects/hidden-factor-detector/):
 `web/` is a dependency-free JavaScript port of the engine (checked against the Python package by
-`node web/test/parity.mjs`, 294 checks) with public data only (Ken French industries and factors, the
-Fed's Treasury curve) and the aggregate research results; CSV files you load there stay in the browser.
-Rebuild it with `python scripts/export_web.py` and copy it to the site with `scripts/sync_website.py`.
+`node web/test/parity.mjs` in CI, or by opening `web/test/parity.html` from a local web server; 337
+checks on the December 2026 bundle) with public data only and the aggregate research results; CSV
+files you load there stay in the browser. The bundle holds the Ken French industries and factors, the
+Fed's Treasury curve, and public-domain proxies for growth (French book-to-market portfolios),
+inflation (Treasury nominal minus TIPS yields) and oil (EIA spot price), each labelled with its source
+and the pre-stated correlation test it passed ([docs/public_proxies.md](docs/public_proxies.md)), plus
+EIA-861M retail electricity sales as a monthly electricity-demand series. Semiconductor demand, AI
+infrastructure, the equity electricity-demand basket and credit have no public stand-in that passed,
+so they stay in the local dashboard; the terminal's Data tab says why and shows each source's end date.
+`scripts/export_web.py` rebuilds the bundle (the refresh runs it); `scripts/sync_website.py` copies it
+to the site.
+
+## Refreshing the data
+
+```
+python -u scripts/refresh_data.py             # download, rebuild data/processed, re-export web/data
+python -u scripts/refresh_data.py --dry-run   # download and build into data/processed.new and check; change nothing
+python -u scripts/refresh_data.py --offline   # rebuild from the files already downloaded
+```
+
+The refresh downloads the public sources itself: the Ken French data library (factors, momentum,
+49 industries, 6 size / book-to-market portfolios), the Fed's Gurkaynak-Sack-Wright zero curve,
+Treasury nominal and real (TIPS) par yields, the EIA WTI spot price and EIA-861M electricity sales,
+and FRED (BAA10Y, T10YIE, DGS3MO) when it answers. A failed download keeps the previous copy, and
+`data/raw/public/fetch_log.json` records every attempt. The new build goes to `data/processed.new`
+first; the swap is refused if a factor or file disappeared or an end date moved backwards, revisions
+of past values are measured and recorded, and the previous build stays in `data/processed.prev`.
+`data/processed/manifest.json` lists every source file with its SHA-256 and end date (`series_end`);
+the dashboard shows the end dates under the title and in the sidebar, the web terminal in its header
+and Data tab. The Ken French library is updated once a month, so the daily sample (and the web
+terminal) ends at the last French month; rates, breakevens and oil run further.
+
+Not refreshed: the Yahoo series (SPY, IWF, IWD, WTI futures, and the S&P 500 stock panel behind
+SEMIS, AI_INFRA, POWER, the GICS sector factors and the 20-stock sample) stay at their 2026-11-12
+cache, because Yahoo's robots.txt disallows scripts and no other allowed source is set up.
+
+Weekly task: `powershell -ExecutionPolicy Bypass -File scripts\register_refresh_task.ps1` registers
+the Windows task "hfd data refresh" (Thursdays 06:40; runs on battery, starts late if the laptop was
+off; log in `logs/refresh.log`). The task never commits, pushes or publishes.
+
+The published results were computed on a frozen copy of the 2026-11-28 build,
+`data/vintages/research-2026-11-28` (local, like all of `data/`); a refresh never touches it. To
+rerun the experiments on it, set `HFD_PROCESSED` to that folder first.
 
 Dashboard tabs: portfolio summary; factor exposures with Newey-West errors and variance
 decomposition; statistical factors (factor-count criteria, scree plot with the Marchenko-Pastur edge
@@ -59,7 +100,7 @@ directly.
 ## Rebuild the research
 
 ```
-python scripts/build_data.py                         # factor library and panels from local caches
+set HFD_PROCESSED=data\vintages\research-2026-11-28  # the frozen data the published results use
 python scripts/run_e1_nfactors.py                    # E1 (+ --est-years 1 / 5 for E5)
 python scripts/run_e1b_bfa.py                        # E1 Bayesian factor analysis
 python scripts/run_e2_stability.py                   # E2 (+ --half for E5)
@@ -73,7 +114,8 @@ python scripts/make_figures.py                       # reports/figures
 ```
 
 The stock-level experiments need CRSP daily data for S&P 500 members (WRDS licence); everything
-checkpoints and resumes. Run times are in [docs/methods.md](docs/methods.md).
+checkpoints and resumes. Run times are in [docs/methods.md](docs/methods.md). `python
+scripts/build_data.py` rebuilds `data/processed` from the downloaded files without downloading.
 
 ## Documentation
 
@@ -93,8 +135,8 @@ src/hfd/      engine (linalg, pca, nfactors, rotation, subspace, robust, fa, bay
               construction, backtest, shocks, research, paths)
 app/          Streamlit dashboard and Plotly chart builders
 web/          static web terminal (JavaScript engine port, SVG charts, public-data bundle, parity test)
-scripts/      data build, experiments, analysis, figures, web export
-tests/        72 tests (engine checked against numpy / scipy / scikit-learn / statsmodels)
+scripts/      data refresh and build, proxy test, experiments, analysis, figures, web export
+tests/        85 tests (engine checked against numpy / scipy / scikit-learn / statsmodels; parsers offline)
 reports/      pre-registration, experiment reports, figures
 samples/      public sample data (Ken French industries)
 results/      tables/ and key_numbers.json (per-window outputs stay local)
@@ -103,8 +145,9 @@ results/      tables/ and key_numbers.json (per-window outputs stay local)
 ## What is not in the repository
 
 CRSP data and anything at the level of individual CRSP stocks (licensed), the Yahoo-derived panel,
-theme baskets and local sample, and the FRED/Fed copies; `scripts/build_data.py` rebuilds them from
-local caches. Aggregate results (tables, figures, key numbers) are included.
+theme baskets and local sample, the FRED copies and the downloaded public files;
+`scripts/refresh_data.py` downloads the public ones and builds the rest from local caches. Aggregate
+results (tables, figures, key numbers) are included.
 
 ## Licence
 

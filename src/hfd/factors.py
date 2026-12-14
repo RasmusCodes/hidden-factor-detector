@@ -40,10 +40,33 @@ FACTOR_INFO: dict[str, dict] = {
                    redistributable=False),
     "OIL": dict(label="Oil", kind="macro", source="WTI front-month futures (Yahoo CL=F via contagion-lab)",
                 start="2000-08", units="futures return", redistributable=False),
+    # public-domain stand-ins, validated in docs/public_proxies.md (scripts/validate_proxies.py)
+    "GROWTH_BM": dict(label="Growth (book-to-market)", kind="style",
+                      source="Ken French 6 size x book-to-market portfolios: big low-B/M minus big high-B/M",
+                      start="1926-07", units="long large growth (low B/M), short large value (high B/M)",
+                      redistributable=True, proxy_for="GROWTH"),
+    "INFL_TSY": dict(label="Inflation (Treasury breakeven)", kind="macro",
+                     source="7 x daily change in the 10y nominal minus 10y TIPS real par yield (U.S. Treasury)",
+                     start="2003-01", units="return of a duration-7 long-TIPS / short-nominal position",
+                     redistributable=True, proxy_for="INFLATION"),
+    "OIL_EIA": dict(label="Oil (WTI spot, EIA)", kind="macro", source="WTI Cushing spot price, daily return (EIA RWTC)",
+                    start="1986-01", units="spot price return", redistributable=True, proxy_for="OIL"),
     "ENERGY_EQ": dict(label="Energy equities", kind="industry", source="FF49 Oil industry minus market",
                       start="1926-07", units="industry minus market total return", redistributable=True),
     "SEMIS_EQ": dict(label="Semis (FF49 Chips)", kind="industry", source="FF49 Chips industry minus market",
                      start="1926-07", units="industry minus market total return", redistributable=True),
+    # candidates that failed the proxy test (kept in the local library for reference)
+    "HARDW_EQ": dict(label="Computer hardware equities (FF49 Hardw)", kind="industry",
+                     source="FF49 Hardw industry minus market", start="1926-07",
+                     units="industry minus market total return", redistributable=True),
+    "TECHHW_EQ": dict(label="Tech hardware equities (FF49 Chips + Hardw)", kind="industry",
+                      source="average of FF49 Chips and Hardw minus market", start="1926-07",
+                      units="industries minus market total return", redistributable=True),
+    "UTIL_EQ": dict(label="Utility equities (FF49 Util)", kind="industry", source="FF49 Util industry minus market",
+                    start="1926-07", units="industry minus market total return", redistributable=True),
+    "POWERHW_EQ": dict(label="Utilities + electrical equipment (FF49 Util, ElcEq)", kind="industry",
+                       source="average of FF49 Util and ElcEq minus market", start="1926-07",
+                       units="industries minus market total return", redistributable=True),
     "SEMIS": dict(label="Semiconductor demand", kind="theme",
                   source="GICS Semiconductors + Semi Equipment, current S&P 500 members, equal weight, minus SPY",
                   start="1995-01", units="basket minus SPY", redistributable=False),
@@ -60,6 +83,29 @@ F_LONG = ["MKT", "SMB", "HML", "RMW", "CMA", "MOM", "RATES", "ENERGY_EQ", "SEMIS
 # default set for present-day portfolio analysis
 F_DASHBOARD = ["MKT_SPY", "SMB", "HML", "MOM", "GROWTH", "RATES", "INFLATION", "CREDIT", "OIL",
                "SEMIS", "AI_INFRA", "POWER"]
+# factors shipped in the public web terminal: public-domain series only. Fixed after the pre-stated proxy
+# test (docs/public_proxies.md): GROWTH_BM, INFL_TSY and OIL_EIA passed; the semiconductor-demand,
+# AI-infrastructure and electricity-demand stand-ins failed and stay out. SEMIS_EQ and ENERGY_EQ are
+# industry factors in their own right, not stand-ins. MKT must stay first (the terminal uses it as the market).
+WEB_FACTORS = ["MKT", "SMB", "HML", "RMW", "CMA", "MOM", "GROWTH_BM", "RATES", "INFL_TSY", "OIL_EIA",
+               "ENERGY_EQ", "SEMIS_EQ"]
+# ticked by default in the terminal: GROWTH_BM correlates about -0.9 with HML, so only one of the two
+WEB_DEFAULT = [f for f in WEB_FACTORS if f != "GROWTH_BM"]
+
+# exposures of the local library that have no public-domain stand-in (shown in the terminal and the docs)
+LOCAL_ONLY = [
+    dict(exposure="Semiconductor demand", local="SEMIS", candidate="SEMIS_EQ",
+         reason="the French Chips industry minus the market correlates 0.65 with the local basket of S&P 500 "
+                "semiconductor stocks, below the 0.71 bar; SEMIS_EQ stays in the terminal as an industry factor only"),
+    dict(exposure="AI infrastructure", local="AI_INFRA", candidate="TECHHW_EQ",
+         reason="the best public stand-in (French Chips and Hardw minus the market) correlates 0.70 with the named "
+                "AI-infrastructure basket, below the 0.71 bar"),
+    dict(exposure="Electricity demand (equities)", local="POWER", candidate="POWERHW_EQ",
+         reason="French Util and ElcEq minus the market correlate 0.52 with the named power and grid basket; the "
+                "terminal carries EIA-861M retail electricity sales growth instead, as a monthly macro proxy"),
+    dict(exposure="Credit", local="CREDIT", candidate=None,
+         reason="no public-domain series: the Baa yield in FRED's BAA10Y is Moody's copyrighted data"),
+]
 
 # frozen theme baskets (pre-registration, 2026-11-27)
 AI_INFRA_NAMES = ["ANET", "CIEN", "LITE", "COHR", "APH", "GLW", "DELL", "SMCI", "HPE", "NTAP", "STX", "WDC",
@@ -132,5 +178,5 @@ def info_table(names: list[str] | None = None) -> pd.DataFrame:
     return pd.DataFrame({n: FACTOR_INFO[n] for n in names if n in FACTOR_INFO}).T
 
 
-__all__ = ["FACTOR_INFO", "F_LONG", "F_DASHBOARD", "load_library", "to_monthly", "align", "info_table",
-           "AI_INFRA_NAMES", "POWER_NAMES", "SEMIS_GICS", "np"]
+__all__ = ["FACTOR_INFO", "F_LONG", "F_DASHBOARD", "WEB_FACTORS", "WEB_DEFAULT", "LOCAL_ONLY", "load_library",
+           "to_monthly", "align", "info_table", "AI_INFRA_NAMES", "POWER_NAMES", "SEMIS_GICS", "np"]

@@ -327,6 +327,22 @@ export function rollingBetas(y, X, window, step) {
   return out;
 }
 
+// compound daily returns within calendar months (dates "YYYY-MM-DD", ascending); cols = daily return
+// arrays; months with fewer than minDays days are dropped (as scripts/export_web.py monthly_regression)
+export function monthlyCompound(dates, cols, minDays = 15) {
+  const months = [], values = cols.map(() => []), counts = [];
+  let cur = null, acc = null, n = 0;
+  const flush = () => { if (cur !== null && n >= minDays) { months.push(cur); acc.forEach((a, k) => values[k].push(a - 1)); counts.push(n); } };
+  for (let t = 0; t < dates.length; t++) {
+    const m = dates[t].slice(0, 7);
+    if (m !== cur) { flush(); cur = m; acc = cols.map(() => 1); n = 0; }
+    for (let k = 0; k < cols.length; k++) acc[k] *= 1 + cols[k][t];
+    n++;
+  }
+  flush();
+  return { months, values, counts };
+}
+
 // ---------------------------------------------------------------------------------------------
 // CSV import (subset of hfd.io)
 // ---------------------------------------------------------------------------------------------

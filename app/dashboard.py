@@ -50,6 +50,23 @@ def factor_library() -> pd.DataFrame | None:
 
 
 @st.cache_data(show_spinner=False)
+def data_manifest() -> dict | None:
+    p = PROCESSED / "manifest.json"
+    return json.loads(p.read_text(encoding="utf-8")) if p.exists() else None
+
+
+def data_end_line(man: dict | None) -> str:
+    """One line with each source's last observation (manifest 'series_end', written by hfd.build)."""
+    if not man or "series_end" not in man:
+        return "Data end dates: no manifest with end dates (run python -u scripts/refresh_data.py)."
+    parts = []
+    for r in man["series_end"]:
+        end = (r["end"] or "n/a")[:7] if "861M" in r["source"] else (r["end"] or "n/a")
+        parts.append(f"{r.get('short', r['source'])} {end}" + ("" if r.get("refreshable", True) else " (frozen)"))
+    return "Data to: " + " · ".join(parts) + f" | built {man['built_utc'][:10]}"
+
+
+@st.cache_data(show_spinner=False)
 def gics_info() -> tuple[pd.DataFrame | None, pd.DataFrame | None, pd.DataFrame | None]:
     g = PROCESSED / "gics.csv"
     s = PROCESSED / "gics_sectors_daily.parquet"
@@ -208,6 +225,16 @@ if lib is not None:
 factor_names = st.sidebar.multiselect("Identified factors", fac_avail, default=default_f,
                                       format_func=lambda f: f"{f} - {fl.FACTOR_INFO.get(f, {}).get('label', f)}")
 k = st.sidebar.slider("Statistical components (k)", 1, 10, 5)
+man = data_manifest()
+with st.sidebar.expander("Data end dates and sources"):
+    if not man or "series_end" not in man:
+        st.caption("No manifest with end dates: run python -u scripts/refresh_data.py.")
+    else:
+        st.markdown("\n".join(f"- **{r['source']}**: {r['end'] or 'n/a'}" + ("" if r["status"] == "fetched" else f" ({r['status']})")
+                              + f"  \n  {r['feeds']}" for r in man["series_end"]))
+        st.caption(f"Built {man['built_utc'].replace('T', ' ')[:16]} UTC in {PROCESSED}. Refresh: python -u "
+                   "scripts/refresh_data.py (weekly task 'hfd data refresh'). The published research results use the "
+                   "frozen vintage data/vintages/research-2026-11-28 (set HFD_PROCESSED to reproduce them).")
 
 # ---------------------------------------------------------------------------------------------
 # prepared data
@@ -236,6 +263,7 @@ rp = (Rh * w).sum(axis=1)
 st.title("Hidden Factor Detector")
 st.caption(f"{source} | {freq} | holdings {len(w)} | statistical universe {X.shape[1]} assets x {X.shape[0]} dates | "
            f"{Rh.index.min().date()} .. {Rh.index.max().date()}")
+st.caption(data_end_line(man))
 
 TAB_NAMES = ["Portfolio", "Exposures", "Statistical factors", "Correlations", "Hidden factors", "Dynamics",
              "Shock simulator", "Research"]

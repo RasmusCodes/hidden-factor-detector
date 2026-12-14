@@ -37,4 +37,39 @@ excess return on the market and the monthly change in that growth rate.
 
 ## Results
 
-Filled in after the run of `scripts/validate_proxies.py`.
+`scripts/validate_proxies.py` on the refreshed library of 2026-12-10 (daily, from 2016-01-04 to the last
+day both series exist; table in `results/tables/proxy_validation.csv`):
+
+| Exposure | Local series | Candidate | corr | R² | Days | Verdict |
+|---|---|---|---|---|---|---|
+| Inflation | INFLATION (FRED T10YIE) | INFL_TSY | 1.000 | 1.000 | 2,750 | accepted |
+| Energy | OIL (WTI futures, Yahoo) | OIL_EIA | 0.916 | 0.838 | 2,732 | accepted |
+| Semiconductor demand | SEMIS (GICS basket) | SEMIS_EQ | 0.654 | 0.428 | 2,723 | fails |
+| AI infrastructure | AI_INFRA (named basket) | HARDW_EQ | 0.701 | 0.492 | 2,723 | fails |
+| AI infrastructure | AI_INFRA | TECHHW_EQ | 0.704 | 0.496 | 2,723 | fails (best) |
+| Electricity demand | POWER (named basket) | UTIL_EQ | 0.154 | 0.024 | 2,723 | fails |
+| Electricity demand | POWER | POWERHW_EQ | 0.524 | 0.274 | 2,723 | fails (best) |
+| Growth | GROWTH (IWF - IWD) | GROWTH_BM | 0.823 | 0.677 | 2,723 | accepted |
+| Growth | GROWTH | minus HML | 0.799 | 0.638 | 2,723 | passes, lower |
+
+What this means for the terminal:
+
+- **Inflation**: INFL_TSY is the same series as FRED's T10YIE (both are the Treasury's 10-year nominal
+  minus 10-year TIPS constant-maturity yield), so the stand-in is exact.
+- **Energy**: the spot price tracks the front-month future closely (0.908 without 2020-04-20..22, the
+  days around the negative settlement). The spot series has one extreme day: 2020-04-21, -51%, measured
+  from the last positive price (18.31 on 2020-04-17) because the -36.98 print of 2020-04-20 is treated as
+  missing. The energy-equity factor ENERGY_EQ (French "Oil" minus the market) stays in as well.
+- **Growth**: GROWTH_BM is accepted, but it correlates -0.93 with HML: in public data, growth is close to
+  the mirror image of value, because both sides are sorted on book-to-market. Russell's growth index
+  also uses analysts' growth forecasts and past sales growth, which no public-domain source provides.
+  Read the GROWTH_BM and HML betas together, or untick one of them.
+- **Semiconductor demand** and **AI infrastructure** stay local-only. SEMIS_EQ (French "Chips" minus
+  the market) stays in the terminal as the industry factor it was before, under its industry name; it
+  is not a stand-in for the semiconductor-demand basket (0.65). The French industries are value-weighted
+  and defined by SIC codes ("Chips" also holds communication equipment and electronic components), while
+  the local baskets are equal-weighted lists of named companies.
+- **Electricity demand**: no equity stand-in passes (the utilities industry is mostly regulated
+  utilities, which trade like bonds; the power basket is generators and grid builders). The terminal
+  carries the EIA-861M sales growth instead, as a monthly macro proxy with its own regression.
+- **Credit** stays local-only (no public-domain candidate, as stated above).

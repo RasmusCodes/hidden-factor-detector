@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Hidden Factor Detector - engine parity</title></head>
+<body>
+<p>JavaScript engine vs the Python engine's golden values on the bundle data (same checks as <code>node web/test/parity.mjs</code>).</p>
+<pre id="parity">running...</pre>
+<script type="module">
+import * as E from "../engine.js";
+import { BUNDLE } from "../data/bundle.js";
+import { runParity } from "./parity_core.mjs";
+const out = document.getElementById("parity");
+try {
+  const G = await (await fetch("golden.json", { cache: "no-store" })).json();
+  const lines = [];
+  const { checks, fails } = runParity(E, BUNDLE, G, s => lines.push(s));
+  out.textContent = `${checks - fails} of ${checks} checks match` + (lines.length ? "\n" + lines.join("\n") : "");
+} catch (err) { out.textContent = "parity run failed: " + err; }
+</script>
+</body>
+</html>

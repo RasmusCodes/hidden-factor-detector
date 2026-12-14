@@ -5,7 +5,11 @@ import { BUNDLE } from "./data/bundle.js?v=1";
 
 const $ = s => document.querySelector(s);
 const TABS = [["portfolio", "Portfolio"], ["exposures", "Exposures"], ["stats", "Statistical factors"], ["corr", "Correlations"],
-  ["hidden", "Hidden factors"], ["dynamics", "Dynamics"], ["shocks", "Shock simulator"], ["research", "Research"]];
+  ["hidden", "Hidden factors"], ["dynamics", "Dynamics"], ["shocks", "Shock simulator"], ["research", "Research"], ["data", "Data"]];
+const META = BUNDLE.meta;
+const RANGE = `${META.start} .. ${META.end}`;
+const FINFO = Object.fromEntries(META.factorInfo.map(f => [f.code, f]));
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 const embed = new URLSearchParams(location.search).get("embed") === "1";
 const state = { data: null, start: null, end: null, k: 5, factors: [], tab: new URLSearchParams(location.search).get("tab") || "portfolio", window: 252, rotation: "none", pa: true, comp: 0, episode: 0, pcShock: { comp: 0, size: -3 }, shocks: {} };
 const memo = new Map();
@@ -22,7 +26,7 @@ function sampleData() {
     dates: BUNDLE.dates, assets: BUNDLE.assets, groups: BUNDLE.groups,
     X: BUNDLE.returns.map(r => Float64Array.from(r, q)),
     F: BUNDLE.factors.values.map(r => Float64Array.from(r, q)), rf: BUNDLE.factors.rf.map(q),
-    factorNames: BUNDLE.factors.names, factorLabels: BUNDLE.factors.labels,
+    factorNames: BUNDLE.factors.names, factorLabels: BUNDLE.factors.labels, defaultFactors: META.defaultFactors,
     hold: Object.fromEntries(BUNDLE.holdings.map(h => [h.asset, h.weight])), messages: [],
   };
 }
@@ -52,9 +56,9 @@ function uploadData(retText, holdText, groupText) {
     X = sel.map(p => rows[p[0]]); dd = sel.map(p => dates[p[0]]);
     F = sel.map(p => Float64Array.from(BUNDLE.factors.values[p[1]], v => v / 1e6));
     rf = sel.map(p => BUNDLE.factors.rf[p[1]] / 1e6);
-  } else msgs.push("dates do not match the daily factor library (2016-01-04 .. 2026-09-30): identified-factor tabs are off");
+  } else msgs.push(`dates do not match the daily factor library (${RANGE}): identified-factor tabs are off`);
   return { label: "Your files", dates: dd, assets, groups: assets.map(a => gmap[a] || "Other"), X, F, rf: rf || dd.map(() => 0),
-    factorNames: BUNDLE.factors.names, factorLabels: BUNDLE.factors.labels, hold, messages: msgs };
+    factorNames: BUNDLE.factors.names, factorLabels: BUNDLE.factors.labels, defaultFactors: META.defaultFactors, hold, messages: msgs };
 }
 
 function view() {
@@ -100,6 +104,39 @@ function exposuresCalc(v) {
     const contrib = hidx.map((i, r) => wh[r] * (B[r].reduce((a, b, k) => a + b * OBw[k], 0) + d[r] * wh[r]));
     return { y, reg, B, d, hidx, fr, contrib };
   });
+}
+
+// monthly regression of the portfolio's excess return on the market and electricity-demand news (EIA-861M)
+function elecCalc(v) {
+  return cached("elec|" + v.key, () => {
+    const el = BUNDLE.electricity;
+    const news = new Map(el.months.map((m, i) => [m, el.news[i]]));
+    const mt = v.F.map((r, t) => r[0] + v.rf[t]);
+    const M = E.monthlyCompound(v.dates, [v.rp, v.rf, mt], el.minDays);
+    const y = [], X = [], used = [];
+    M.months.forEach((m, i) => {
+      const nv = news.get(m);
+      if (nv === null || nv === undefined) return;
+      y.push(M.values[0][i] - M.values[1][i]); X.push(Float64Array.from([M.values[2][i] - M.values[1][i], nv / 1e6])); used.push(m);
+    });
+    return { used, reg: y.length >= 24 ? E.ols(y, X, { hacLags: el.hacLags }) : null };
+  });
+}
+
+function renderElectricity(p, v) {
+  const el = BUNDLE.electricity;
+  heading(p, "Electricity demand (monthly macro proxy, EIA-861M)", "h3");
+  const ex = elecCalc(v);
+  if (!ex.reg) para(p, `Needs at least 24 calendar months with ${el.minDays} or more trading days inside the selected period and inside the EIA data (to ${el.end}).`);
+  else {
+    const r = ex.reg;
+    tiles(p, [["Beta on demand news", `${C.fmt(r.params[2], "+.2f")} (t ${r.t[2].toFixed(1)})`], ["Market beta (monthly)", r.params[1].toFixed(2)],
+      ["R-squared", r.r2.toFixed(2)], [`Months, ${ex.used[0]} .. ${ex.used[ex.used.length - 1]}`, String(r.n)]]);
+  }
+  const m0 = v.dates[0].slice(0, 7), m1 = v.dates[v.T - 1].slice(0, 7);
+  const ix = el.months.map((m, i) => i).filter(i => el.months[i] >= m0 && el.months[i] <= m1 && el.yoy[i] !== null);
+  if (ix.length > 1) C.lines(block(p), { x: ix.map(i => el.months[i]), series: [{ name: "12-month log growth of US retail electricity sales (%)", values: ix.map(i => el.yoy[i] / 1e4) }], title: "US retail electricity sales, growth over 12 months (%)", f: ".1f", refs: [{ y: 0 }] });
+  para(p, `Source: EIA-861M, monthly retail sales of electricity, all sectors, 50 states and DC (public domain), data to ${el.end}. Demand news = the monthly change in the 12-month growth rate. The regression is contemporaneous: the portfolio's monthly excess return on the market and on the news (calendar months with ${el.minDays} or more trading days, Newey-West with ${el.hacLags} lags). EIA publishes each month about two months later, so this measures co-movement, not a tradeable signal. A beta of +1 means that a month in which demand growth rose by 1 percentage point came with a 1% higher return. No equity stand-in for electricity demand passed the proxy test (see the Data tab).`);
 }
 
 function identify(scores, Fs, fnames) {
@@ -160,7 +197,7 @@ function renderPortfolio(p, v) {
 }
 
 function renderExposures(p, v) {
-  if (!v.Fs || !v.fnames.length) { para(p, "Identified factors are available for daily data inside the factor library (2016-01-04 .. 2026-09-30) with at least one factor selected."); return; }
+  if (!v.Fs || !v.fnames.length) { para(p, `Identified factors are available for daily data inside the factor library (${RANGE}) with at least one factor selected.`); return; }
   const x = exposuresCalc(v), r = x.reg;
   tiles(p, [["R-squared", r.r2.toFixed(2)], ["Alpha (annualised)", pct(r.params[0] * ann)], ["Residual volatility", pct(stdev(Array.from(r.resid)) * Math.sqrt(ann))], ["Observations", String(r.n)]]);
   const g = block(p, "grid2");
@@ -170,8 +207,9 @@ function renderExposures(p, v) {
   C.barH(block(g), { labels: [...labels, "specific"], values: [...x.fr.byFactor.map(b => b / tot), x.fr.specificVar / tot], title: `Variance decomposition (vol ${pct(Math.sqrt(tot * ann))})`, xLabel: "share of variance", f: ".0%" });
   const ord = x.hidx.map((i, r_) => [v.assets[i], x.contrib[r_] / tot]).sort((a, b) => b[1] - a[1]).slice(0, 15);
   C.barH(block(p), { labels: ord.map(o => o[0]), values: ord.map(o => o[1]), title: "Risk contribution by holding", xLabel: "share of variance", f: ".0%" });
-  C.table(p, { columns: ["factor", "beta", "se", "t", "variance share"], rows: v.fnames.map((f, k) => [f, r.params[k + 1], r.se[k + 1], r.t[k + 1], x.fr.byFactor[k] / tot]), caption: "Table view", formats: { "variance share": ".1%" } });
-  para(p, "Economically identified factors only: a time-series regression of the portfolio's excess return on factor returns. Contributions are Euler allocations and can be negative when factors hedge each other.");
+  C.table(p, { columns: ["factor", "beta", "se", "t", "variance share", "source"], rows: v.fnames.map((f, k) => [f, r.params[k + 1], r.se[k + 1], r.t[k + 1], x.fr.byFactor[k] / tot, FINFO[f] ? (FINFO[f].proxy ? "proxy: " : "") + FINFO[f].source : ""]), caption: "Table view", formats: { "variance share": ".1%" } });
+  para(p, "Economically identified factors only: a time-series regression of the portfolio's excess return on factor returns. Contributions are Euler allocations and can be negative when factors hedge each other. GROWTH_BM, INFL_TSY and OIL_EIA are public-domain proxies; sources and the proxy test are in the Data tab.");
+  renderElectricity(p, v);
 }
 
 function renderStats(p, v) {
@@ -273,9 +311,9 @@ function renderDynamics(p, v) {
 }
 
 function renderShocks(p, v) {
-  if (!v.Fs || !v.fnames.length) { para(p, "The shock simulator needs the identified-factor library (daily data 2016-01-04 .. 2026-09-30)."); return; }
+  if (!v.Fs || !v.fnames.length) { para(p, `The shock simulator needs the identified-factor library (daily data ${RANGE}).`); return; }
   const x = exposuresCalc(v), beta = x.reg.params.slice(1);
-  para(p, "Factor moves over past episodes applied to <b>the current</b> betas (first-order: ignores alpha, specific risk and compounding). Only public factors are available here (Ken French, Treasury); where the sample covers an episode, the realised return is shown.", "");
+  para(p, "Factor moves over past episodes applied to <b>the current</b> betas (first-order: ignores alpha, specific risk and compounding). Only public factors are available here (Ken French, Fed and Treasury yields, EIA oil); where the sample covers an episode, the realised return is shown.", "");
   const rows = BUNDLE.episodes.map(ep => {
     const mv = v.fnames.map(f => ep.moves[f]);
     const complete = mv.every(m => m !== null);
@@ -348,6 +386,22 @@ function renderResearch(p) {
   tb.innerHTML = `<table><thead><tr><th>Residual component (2023-26)</th><th>30 largest same-sign loadings</th><th>Sectors</th></tr></thead><tbody>${["RPC1", "RPC2"].map(k => `<tr><td>${k}</td><td>${c1[k].members.join(", ")}</td><td>${Object.entries(c1[k].sectors).map(([s, n]) => `${s} ${n}`).join("; ")}</td></tr>`).join("")}</tbody></table>`;
 }
 
+function renderData(p) {
+  const link = (url, text) => `<a href="${esc(url)}" target="_blank" rel="noopener">${esc(text)}</a>`;
+  para(p, `Everything in this terminal is public data. The daily sample runs from ${META.start} to ${META.end}: it ends where the Ken French data library ends, which is updated once a month, a few weeks after the month closes. The sources below are downloaded by the project's refresh script; this bundle was built on ${META.built}.`, "");
+  heading(p, "Sources and data end dates", "h3");
+  const t1 = block(p, "scroll");
+  t1.innerHTML = `<table><thead><tr><th>Source</th><th>Feeds</th><th>Data to</th><th>Downloaded</th></tr></thead><tbody>${META.sources.map(s => `<tr><td>${link(s.url, s.name)}</td><td>${esc(s.feeds)}</td><td class="d">${esc(s.end)}</td><td class="d">${esc(s.checked || "")}${/failed/.test(s.status) ? " (download failed: previous copy)" : ""}</td></tr>`).join("")}</tbody></table>`;
+  heading(p, "Factors", "h3");
+  const t2 = block(p, "scroll");
+  t2.innerHTML = `<table><thead><tr><th>Code</th><th>Factor</th><th>Construction and source</th><th>Proxy test</th></tr></thead><tbody>${META.factorInfo.map(f => `<tr><td>${esc(f.code)}</td><td>${esc(f.label)}${f.proxy ? ' <span class="pill">proxy</span>' : ""}</td><td>${esc(f.source)}; ${link(f.url, f.sourceGroup)}</td><td>${f.proxy ? `stand-in for ${esc(f.proxy.for.toLowerCase())} (local series: ${esc(f.proxy.localSource)}): daily correlation ${f.proxy.corr.toFixed(3)}, ${f.proxy.start} .. ${f.proxy.end}` : ""}</td></tr>`).join("")}</tbody></table>`;
+  para(p, `A proxy is a public-domain stand-in for a series that the project's local research library takes from licensed or non-redistributable data. It ships here only if its daily returns correlate at least ${META.proxyBar} with the local series from 2016 on (R-squared at least 0.5), a rule written down before any correlation was computed (docs/public_proxies.md in the repository). GROWTH_BM passed, but it correlates about -0.9 with HML: in public data, growth is close to the mirror image of value, because both sort on book-to-market. It is unticked by default; read it with HML or instead of it. SEMIS_EQ and ENERGY_EQ are industry factors in their own right, not proxies.`);
+  heading(p, "Exposures that stay local-only", "h3");
+  const t3 = block(p, "scroll");
+  t3.innerHTML = `<table><thead><tr><th>Exposure</th><th>Local series</th><th>Best public candidate</th><th class="num">Correlation</th><th>Why it is not here</th></tr></thead><tbody>${META.localOnly.map(d => `<tr><td>${esc(d.exposure)}</td><td>${esc(d.local)}: ${esc(d.localSource)}</td><td>${esc(d.candidate || "none")}</td><td class="num">${d.corr === null ? "" : d.corr.toFixed(3)}</td><td>${esc(d.reason)}</td></tr>`).join("")}</tbody></table>`;
+  para(p, `Electricity demand is covered here by a monthly macro proxy instead (EIA-861M retail sales, in the Exposures tab). The local-only series run in the project's Python dashboard.`);
+}
+
 // ---------------------------------------------------------------------------------------------
 // shell
 // ---------------------------------------------------------------------------------------------
@@ -359,7 +413,7 @@ function setupFilters() {
   $("#f-end").innerHTML = years.map(y => `<option>${y}</option>`).join("");
   $("#f-start").value = d.dates[state.start].slice(0, 4); $("#f-end").value = d.dates[state.end].slice(0, 4);
   $("#f-k").innerHTML = Array.from({ length: 10 }, (_, i) => `<option>${i + 1}</option>`).join(""); $("#f-k").value = String(state.k);
-  $("#f-factors").innerHTML = d.F ? d.factorNames.map((f, i) => `<label><input type="checkbox" value="${f}" ${state.factors.includes(f) ? "checked" : ""}> ${f} - ${d.factorLabels[i]}</label>`).join("") : "<span class='note'>not available for these dates</span>";
+  $("#f-factors").innerHTML = d.F ? d.factorNames.map((f, i) => `<label title="${esc(FINFO[f] ? FINFO[f].source : "")}"><input type="checkbox" value="${f}" ${state.factors.includes(f) ? "checked" : ""}> ${f} - ${d.factorLabels[i]}${FINFO[f] && FINFO[f].proxy ? ' <span class="pill">proxy</span>' : ""}</label>`).join("") + "<span class='note pick-note'>GROWTH_BM and HML both sort on book-to-market (correlation about -0.9): tick one of the two. Sources and the proxy test: Data tab.</span>" : "<span class='note'>not available for these dates</span>";
   $("#f-factors").querySelectorAll("input").forEach(i => (i.onchange = () => { state.factors = [...$("#f-factors").querySelectorAll("input:checked")].map(x => x.value); render(); }));
 }
 
@@ -373,7 +427,7 @@ function applyPeriod() {
 function useData(d) {
   state.data = d; d.hold0 = { ...d.hold };
   state.start = 0; state.end = d.dates.length - 1;
-  state.factors = d.F ? [...d.factorNames] : [];
+  state.factors = d.F ? d.factorNames.filter(f => (d.defaultFactors || d.factorNames).includes(f)) : [];
   memo.clear(); setupFilters(); render();
 }
 
@@ -385,7 +439,7 @@ function render() {
   nav.querySelectorAll("button").forEach(b => (b.onclick = () => { state.tab = b.dataset.t; render(); }));
   const p = $("#panel"); p.innerHTML = "";
   try {
-    ({ portfolio: renderPortfolio, exposures: renderExposures, stats: renderStats, corr: renderCorr, hidden: renderHidden, dynamics: renderDynamics, shocks: renderShocks, research: renderResearch })[state.tab](p, v);
+    ({ portfolio: renderPortfolio, exposures: renderExposures, stats: renderStats, corr: renderCorr, hidden: renderHidden, dynamics: renderDynamics, shocks: renderShocks, research: renderResearch, data: renderData })[state.tab](p, v);
   } catch (err) { para(p, `Could not compute this view: ${err.message}`, "warn"); console.error(err); }
   postHeight();
 }
@@ -405,6 +459,8 @@ $("#u-load").onclick = async () => {
 };
 window.addEventListener("resize", () => { clearTimeout(window.__rz); window.__rz = setTimeout(render, 200); });
 if (embed) document.body.classList.add("embed");
+$("#asof").innerHTML = "Public data to: " + META.sources.map(s => `${esc(s.short)} ${esc(s.end)}`).join(" &middot; ") + ` (<a href="?tab=data${embed ? "&embed=1" : ""}" data-t="data">sources</a>)`;
+$("#asof a").onclick = e => { e.preventDefault(); state.tab = "data"; render(); };
 useData(sampleData());
 window.__hfdReady = true;
 
