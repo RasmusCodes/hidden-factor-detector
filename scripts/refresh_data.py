@@ -7,15 +7,21 @@
     python scripts/refresh_data.py --no-fred    # skip FRED (it often times out from this machine)
 
 Steps:
- 1. Download every public source into data/raw/public (hfd.sources.fetch_all). A failed download keeps
-    the previous copy; data/raw/public/fetch_log.json records each attempt and the last success.
- 2. Build into data/processed.new (hfd.build.build).
- 3. Check it against the current data/processed: no factor or output file lost, no end date moved
+ 1. Download every public source into data/raw/public (hfd.sources.fetch_all), including the two
+    Wikipedia pages with the S&P 500 membership. A failed download keeps the previous copy;
+    data/raw/public/fetch_log.json records each attempt and the last success.
+ 2. Alpaca (hfd.alpaca.refresh): only when both keys are set (APCA_API_KEY_ID, APCA_API_SECRET_KEY)
+    and the overlap test of docs/alpaca_overlap_rule.md has passed, download the S&P 500 members,
+    pending joiners, SPY, IWF and IWD since the last stored day, plus the last 10 days again, into
+    data/raw/local/alpaca. Otherwise nothing is downloaded: those series stay at their last date and
+    data/raw/local/alpaca/fetch_log.json and the manifest say why.
+ 3. Build into data/processed.new (hfd.build.build).
+ 4. Check it against the current data/processed: no factor or output file lost, no end date moved
     backwards, no fewer industry rows. Revisions of past values are measured and recorded in the
     manifest, not refused (the French library revises history when it moves to a new CRSP vintage).
- 4. Swap it in; the previous build is kept as data/processed.prev.
- 5. Update the tracked sample samples/industries49_returns.csv (and the local 20-stock sample).
- 6. Re-export the web bundle (scripts/export_web.py): web/data/bundle.js and web/test/golden.json.
+ 5. Swap it in; the previous build is kept as data/processed.prev.
+ 6. Update the tracked sample samples/industries49_returns.csv (and the local 20-stock sample).
+ 7. Re-export the web bundle (scripts/export_web.py): web/data/bundle.js and web/test/golden.json.
 
 Publishing (git push, website) stays a separate, manual step. The published research results were
 computed on the frozen vintage data/vintages/research-2026-11-28, which a refresh never touches.
@@ -41,18 +47,23 @@ import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
+from hfd import alpaca as AL                         # noqa: E402
+from hfd import frozen, membership                   # noqa: E402
 from hfd import sources as S                         # noqa: E402
-from hfd.build import build                          # noqa: E402
-from hfd.paths import DATA, LOCAL_SAMPLES, PUBLIC_RAW, SAMPLES  # noqa: E402
+from hfd.build import build, local_universe          # noqa: E402
+from hfd.paths import ALPACA_DIR, DATA, LOCAL_SAMPLES, PUBLIC_RAW, SAMPLES  # noqa: E402
 
 LIVE = DATA / "processed"
 NEW = DATA / "processed.new"
 PREV = DATA / "processed.prev"
 LOCK = DATA / "refresh.lock"
-# days after which a source's last observation looks stale (it usually updates faster than this)
+# days after which a source's last observation looks stale (it usually updates faster than this);
+# frozen and retired series are not flagged (their status says why they do not move)
 STALE_DAYS = {"Ken French data library": 75, "Federal Reserve GSW zero curve": 21,
               "U.S. Treasury par yields (nominal and TIPS)": 7, "EIA WTI spot price": 16,
-              "EIA-861M electricity sales": 120}
+              "EIA-861M electricity sales": 120, "S&P 500 membership (Wikipedia)": 14,
+              "SPY, IWF, IWD (Yahoo to 2026-11-12, then Alpaca)": 10,
+              "S&P 500 stock panel (Yahoo to 2026-11-12, then Alpaca)": 10}
 
 
 def say(msg: str) -> None:
@@ -81,7 +92,9 @@ def compare(old_dir: Path, new_dir: Path) -> tuple[list[str], list[str], dict]:
             errors.append(f"factor {c} is missing from the new build")
         elif nc[c][1] < e:
             errors.append(f"factor {c} now ends {nc[c][1]}, before {e}")
-    for f in ("factors_daily.parquet", "industries49_daily.parquet"):
+    # the GICS sector factors are built from today's members over their whole history, so a membership
+    # change revises their past values: measured here like the French revisions
+    for f in ("factors_daily.parquet", "industries49_daily.parquet", "gics_sectors_daily.parquet"):
         if not ((old_dir / f).exists() and (new_dir / f).exists()):
             continue
         a, b = pd.read_parquet(old_dir / f), pd.read_parquet(new_dir / f)
@@ -97,6 +110,10 @@ def compare(old_dir: Path, new_dir: Path) -> tuple[list[str], list[str], dict]:
     big = {c: v for c, v in rev.get("factors_daily.parquet", {}).get("max_abs_diff", {}).items() if v > 0.01}
     if big:
         warnings.append(f"past factor values revised by more than 1 percentage point on some day: {big}")
+    big = {c: v for c, v in rev.get("gics_sectors_daily.parquet", {}).get("max_abs_diff", {}).items() if v > 0.01}
+    if big:
+        warnings.append(f"past sector-factor values revised by more than 1 percentage point on some day "
+                        f"(membership change): {big}")
     return errors, warnings, rev
 
 
@@ -143,10 +160,29 @@ def summary(man: dict) -> list[str]:
     for row in man["series_end"]:
         end = row["end"]
         age = (today - date.fromisoformat(end)).days if end else None
-        lim = STALE_DAYS.get(row["source"])
+        lim = STALE_DAYS.get(row["source"]) if row.get("refreshable", True) else None
         flag = "  <- older than usual" if (lim and age is not None and age > lim) else ""
         lines.append(f"  {row['source']}: data to {end} ({age} days ago); {row['status']}{flag}")
     return lines
+
+
+def alpaca_step() -> dict:
+    """Step 2: the Alpaca download for the local panels. Skipped, with the reason logged, without keys
+    or before the overlap test has passed; a failure keeps the stored data."""
+    meta = frozen.ensure(log=say)
+    yahoo, sec = set(), None
+    if meta is not None:
+        tr, sec, _ = frozen.load()
+        yahoo = set(tr.columns[tr.notna().any()])
+    today = pd.Timestamp(datetime.now(AL.ET).date())
+    try:
+        m = membership.load(PUBLIC_RAW / "wikipedia", today)
+        members, pending = list(m["members"].index), [p["added"] for p in m["pending"] if p.get("added")]
+    except (FileNotFoundError, ValueError) as exc:
+        say(f"  membership: {exc}; using the members of 2026-11-12")
+        members = list(sec.loc[sec["is_current_member"] == True, "sid"]) if sec is not None else []  # noqa: E712
+        pending = []
+    return AL.refresh(ALPACA_DIR, local_universe(members, pending), yahoo, log=say)
 
 
 def main() -> int:
@@ -173,6 +209,10 @@ def main() -> int:
             upd = sorted(k for k, e in entries.items() if e["status"] == "updated")
             say(f"downloads: {len(entries)} attempted, {len(upd)} updated, {len(failed)} failed"
                 + (f" ({', '.join(failed)}; previous copies kept)" if failed else ""))
+            try:
+                alpaca_step()
+            except Exception as exc:                   # the build goes on with the stored data
+                say(f"alpaca step failed ({type(exc).__name__}: {str(exc)[:200]}); stored Alpaca data unchanged")
         if NEW.exists():
             shutil.rmtree(NEW)
         say("building into data/processed.new")

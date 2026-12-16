@@ -1,0 +1,278 @@
+"""Alpaca client, store and splice with mocked HTTP responses: no keys, no network."""
+import json
+from datetime import datetime, timezone
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from hfd import alpaca as AL
+from hfd import sources as S
+
+KEY, SECRET = "PKFAKEKEYID0001", "fAkEsEcReT-for-tests-only"
+NOW = datetime(2026, 12, 16, 15, 0, tzinfo=timezone.utc)          # 10:00 in New York
+
+
+class Resp:
+    def __init__(self, status=200, payload=None, text=None, headers=None):
+        self.status_code, self._payload, self.headers = status, payload, headers or {}
+        self.text = text if text is not None else json.dumps(payload or {})
+
+    def json(self):
+        if self._payload is None:
+            raise ValueError("not json")
+        return self._payload
+
+
+class Session:
+    def __init__(self, responses):
+        self.responses, self.calls = list(responses), []
+
+    def get(self, url, params=None, headers=None, timeout=None):
+        self.calls.append({"url": url, "params": dict(params or {}), "headers": dict(headers or {})})
+        r = self.responses.pop(0)
+        if isinstance(r, Exception):
+            raise r
+        return r
+
+
+def make_client(session, **kw):
+    sleeps = []
+    c = AL.Client((KEY, SECRET), session=session, sleep=sleeps.append, clock=lambda: 0.0, now=lambda: NOW, **kw)
+    return c, sleeps
+
+
+def bar(day: str, close: float, hour: int = 5) -> dict:
+    return {"t": f"{day}T{hour:02d}:00:00Z", "o": close, "h": close, "l": close, "c": close, "v": 100}
+
+
+# ---- keys ----------------------------------------------------------------------------------------
+
+def test_keys_come_from_the_process_first_then_the_user_registry():
+    env = {AL.KEY_ID: "a1", AL.KEY_SECRET: "b2"}
+    assert AL.load_keys(env, reg=lambda n: "zz") == ("a1", "b2")
+    assert set(AL.key_status(env, reg=lambda n: None).values()) == {"process environment"}
+    reg = {AL.KEY_ID: "c3", AL.KEY_SECRET: "d4"}.get
+    assert AL.load_keys({}, reg=reg) == ("c3", "d4")
+    assert set(AL.key_status({}, reg=reg).values()) == {"user environment (registry)"}
+
+
+def test_one_missing_key_means_no_keys_and_status_never_shows_values():
+    env = {AL.KEY_ID: KEY}
+    assert AL.load_keys(env, reg=lambda n: None) is None
+    st = AL.key_status(env, reg=lambda n: None)
+    assert st == {AL.KEY_ID: "process environment", AL.KEY_SECRET: "not set"}
+    assert KEY not in json.dumps(st)
+
+
+# ---- requests ------------------------------------------------------------------------------------
+
+def test_bars_batches_symbols_follows_pages_and_maps_share_classes():
+    s = Session([
+        Resp(payload={"bars": {"AAPL": [bar("2026-12-01", 10.0)], "BRK.B": [bar("2026-12-01", 20.0)]},
+                      "next_page_token": "tok1"}),
+        Resp(payload={"bars": {"BRK.B": [bar("2026-12-02", 21.0, hour=5)]}, "next_page_token": None}),
+        Resp(payload={"bars": {"MSFT": [bar("2026-12-01", 30.0)]}, "next_page_token": None}),
+    ])
+    c, _ = make_client(s, batch=2)
+    out = c.bars(["MSFT", "BRK-B", "AAPL"], "2026-12-01", "2026-12-02", adjustment="all", asof="2026-12-16")
+    p = [x["params"] for x in s.calls]
+    assert [x["symbols"] for x in p] == ["AAPL,BRK.B", "AAPL,BRK.B", "MSFT"]
+    assert "page_token" not in p[0] and p[1]["page_token"] == "tok1"
+    assert all(x["timeframe"] == "1Day" and x["adjustment"] == "all" and x["feed"] == "sip" and x["asof"] == "2026-12-16"
+               for x in p)
+    assert all(x["url"] == AL.BARS_URL for x in s.calls)
+    assert sorted(out["symbol"].unique()) == ["AAPL", "BRK-B", "MSFT"]
+    brk = out[out["symbol"] == "BRK-B"]
+    assert list(brk["date"].dt.strftime("%Y-%m-%d")) == ["2026-12-01", "2026-12-02"] and list(brk["close"]) == [20.0, 21.0]
+    assert c.calls == 3
+
+
+def test_end_is_never_inside_the_last_15_minutes():
+    s = Session([Resp(payload={"bars": {}}), Resp(payload={"bars": {}})])
+    c, _ = make_client(s)
+    c.bars(["SPY"], "2026-12-01", "2026-12-16")
+    assert s.calls[0]["params"]["end"] == "2026-12-16T14:44:00Z"            # NOW minus 16 minutes
+    assert s.calls[0]["params"]["start"] == "2026-12-01T00:00:00Z"
+    c.bars(["SPY"], "2026-12-01", "2026-12-10")
+    assert s.calls[1]["params"]["end"] == "2026-12-10T23:59:59Z"
+
+
+def test_rate_limit_spaces_calls():
+    t, sleeps = [0.0], []
+
+    def sleep(x):
+        sleeps.append(x)
+        t[0] += x
+    s = Session([Resp(payload={"bars": {}}) for _ in range(3)])
+    c = AL.Client((KEY, SECRET), session=s, sleep=sleep, clock=lambda: t[0], now=lambda: NOW)
+    for _ in range(3):
+        c.get({"symbols": "SPY"})
+    assert sleeps == pytest.approx([AL.MIN_INTERVAL, AL.MIN_INTERVAL])
+    assert 60.0 / AL.MIN_INTERVAL < 200                                    # under the Basic plan's limit
+
+
+def test_429_is_retried_after_the_requested_wait():
+    s = Session([Resp(429, text="rate limit", headers={"Retry-After": "3"}), Resp(payload={"bars": {}})])
+    c, sleeps = make_client(s)
+    assert c.get({"symbols": "SPY"}) == {"bars": {}}
+    assert 3.0 in sleeps and c.calls == 2
+
+
+def test_server_errors_back_off_then_give_up():
+    s = Session([Resp(500, text="oops")] * 3)
+    c, sleeps = make_client(s, max_retries=2)
+    with pytest.raises(AL.AlpacaError, match="gave up after 3 attempts"):
+        c.get({"symbols": "SPY"})
+    assert 2.0 in sleeps and 4.0 in sleeps
+
+
+def test_errors_and_repr_never_contain_the_keys():
+    s = Session([Resp(403, text=f"forbidden for {KEY} / {SECRET}")])
+    c, _ = make_client(s)
+    with pytest.raises(AL.AlpacaError) as e:
+        c.get({"symbols": "SPY"})
+    assert KEY not in str(e.value) and SECRET not in str(e.value) and "[redacted]" in str(e.value)
+    s2 = Session([ConnectionError(f"proxy said {SECRET}")] * 2)
+    c2, _ = make_client(s2, max_retries=1)
+    with pytest.raises(AL.AlpacaError) as e2:
+        c2.get({"symbols": "SPY"})
+    assert SECRET not in str(e2.value)
+    assert KEY not in repr(c) and SECRET not in repr(c)
+
+
+def test_keys_travel_only_in_the_request_headers():
+    s = Session([Resp(payload={"bars": {}})])
+    c, _ = make_client(s)
+    c.bars(["SPY"], "2026-12-01", "2026-12-02")
+    call = s.calls[0]
+    assert call["headers"]["APCA-API-KEY-ID"] == KEY and call["headers"]["APCA-API-SECRET-KEY"] == SECRET
+    assert KEY not in json.dumps(call["params"]) and SECRET not in json.dumps(call["params"])
+    assert call["headers"]["User-Agent"] == S.USER_AGENT          # the generic one, no personal details
+
+
+def test_bar_dates_must_fall_on_trading_days():
+    days = ["2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10", "2026-12-11"]
+    s = Session([Resp(payload={"bars": {"SPY": [bar(d, 1.0, hour=0) for d in days]}})])  # 00:00 UTC = evening before
+    c, _ = make_client(s)
+    with pytest.raises(AL.AlpacaError, match="NYSE was closed"):
+        c.bars(["SPY"], "2026-12-07", "2026-12-11")
+
+
+def test_last_complete_session():
+    assert AL.last_complete_session(NOW) == pd.Timestamp("2026-12-15")                         # Wed 10:00 ET
+    assert AL.last_complete_session(datetime(2026, 12, 17, 1, 30, tzinfo=timezone.utc)) == pd.Timestamp("2026-12-16")
+    assert AL.last_complete_session(datetime(2026, 12, 19, 18, 0, tzinfo=timezone.utc)) == pd.Timestamp("2026-12-18")
+
+
+# ---- returns, store, plan ------------------------------------------------------------------------
+
+def test_close_returns_carry_the_previous_close_over_a_missing_day():
+    bars = pd.DataFrame({"symbol": ["X"] * 3, "date": pd.to_datetime(["2026-12-01", "2026-12-02", "2026-12-04"]),
+                         "close": [100.0, 110.0, 99.0]})
+    r = AL.close_returns(bars, pd.DatetimeIndex(pd.to_datetime(["2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04"])))
+    assert r.loc["2026-12-02", "X"] == pytest.approx(0.10)
+    assert np.isnan(r.loc["2026-12-03", "X"])
+    assert r.loc["2026-12-04", "X"] == pytest.approx(99.0 / 110.0 - 1)
+
+
+def test_merge_keeps_old_values_and_records_revisions():
+    ix = pd.to_datetime(["2026-12-01", "2026-12-02", "2026-12-03"])
+    old = pd.DataFrame({"A": [0.01, 0.02, np.nan]}, index=ix)
+    new = pd.DataFrame({"A": [np.nan, 0.025, 0.03], "B": [0.0, 0.0, 0.0]}, index=ix)
+    m, rev, added = AL.merge_returns(old, new)
+    assert m.loc["2026-12-01", "A"] == 0.01 and m.loc["2026-12-02", "A"] == 0.025 and m.loc["2026-12-03", "A"] == 0.03
+    assert rev == {"A": pytest.approx(0.005)} and added == 4
+
+
+def test_plan_downloads_restarts_ten_days_back_and_backfills_joiners():
+    ix = pd.bdate_range("2026-11-13", "2026-12-10")
+    store = pd.DataFrame({"AAA": 0.0}, index=ix)
+    plan = AL.plan_downloads(store, ["AAA", "BBB", "SN"], {"AAA", "BBB"})
+    flat = {n: d for d, names in plan.items() for n in names}
+    assert flat["BBB"] == AL.FROZEN_END and flat["SN"] == pd.Timestamp("2015-12-31")
+    # the close of 11-25 starts the 10 re-downloaded returns 11-27 .. 12-10 (Thanksgiving 11-26 is closed)
+    assert flat["AAA"] == pd.Timestamp("2026-11-25")
+
+
+# ---- the refresh step ----------------------------------------------------------------------------
+
+def passed_result(b1=True):
+    return {"rule_id": AL.RULE_ID, "passed": True, "run_utc": "2026-12-17T12:00:00+00:00",
+            "conditions": {"P1": {"pass": True}}, "b1": {"pass": b1}}
+
+
+def test_refresh_without_keys_downloads_nothing_and_says_why(tmp_path):
+    e = AL.refresh(tmp_path, ["SPY"], {"SPY"}, env={}, reg=lambda n: None, session=Session([]), log=lambda m: None)
+    assert e["status"] == "skipped" and "keys are not set" in e["reason"]
+    log = json.loads((tmp_path / AL.LOG_FILE).read_text(encoding="utf-8"))["alpaca_bars"]
+    assert log["keys"] == {AL.KEY_ID: "not set", AL.KEY_SECRET: "not set"}
+
+
+def test_refresh_waits_for_a_passed_overlap_test(tmp_path):
+    env = {AL.KEY_ID: KEY, AL.KEY_SECRET: SECRET}
+    e = AL.refresh(tmp_path, ["SPY"], {"SPY"}, env=env, reg=lambda n: None, session=Session([]), log=lambda m: None)
+    assert e["status"] == "skipped" and "has not run yet" in e["reason"]
+    (tmp_path / AL.RESULT_FILE).write_text(json.dumps({"rule_id": AL.RULE_ID, "passed": False,
+                                                       "conditions": {"P1": {"pass": True}, "P2": {"pass": False}}}))
+    e = AL.refresh(tmp_path, ["SPY"], {"SPY"}, env=env, reg=lambda n: None, session=Session([]), log=lambda m: None)
+    assert "overlap test failed (P2)" in e["reason"]
+    (tmp_path / AL.RESULT_FILE).write_text(json.dumps({**passed_result(), "rule_id": "some-other-rule"}))
+    e = AL.refresh(tmp_path, ["SPY"], {"SPY"}, env=env, reg=lambda n: None, session=Session([]), log=lambda m: None)
+    assert "not 'alpaca-overlap-v1'" in e["reason"]
+    assert KEY not in (tmp_path / AL.LOG_FILE).read_text(encoding="utf-8")
+
+
+def test_refresh_downloads_after_the_test_passed(tmp_path):
+    (tmp_path / AL.RESULT_FILE).write_text(json.dumps(passed_result()))
+    days = ["2026-11-12", "2026-11-13", "2026-11-16", "2026-11-17", "2026-11-18", "2026-11-19"]
+    s = Session([Resp(payload={"bars": {"AAPL": [bar(d, 100.0 + i) for i, d in enumerate(days)],
+                                        "SPY": [bar(d, 600.0 + i) for i, d in enumerate(days)]}})])
+    env = {AL.KEY_ID: KEY, AL.KEY_SECRET: SECRET}
+    now = datetime(2026, 11, 20, 22, 0, tzinfo=timezone.utc)              # 17:00 New York: 11-19 is the last final day
+    e = AL.refresh(tmp_path, ["SPY", "AAPL"], {"SPY", "AAPL"}, env=env, reg=lambda n: None, session=s, now=now,
+                   log=lambda m: None)
+    assert e["status"] == "updated" and e["last_session"] == "2026-11-19" and e["spy_end"] == "2026-11-19"
+    assert s.calls[0]["params"]["start"] == "2026-11-12T00:00:00Z"
+    store = AL.load_returns(tmp_path)
+    assert store.index.min() == pd.Timestamp("2026-11-13") and store.loc["2026-11-13", "AAPL"] == pytest.approx(0.01)
+    text = (tmp_path / AL.LOG_FILE).read_text(encoding="utf-8")
+    assert KEY not in text and SECRET not in text and json.loads(text)["alpaca_bars"]["last_success_utc"]
+
+
+# ---- splice --------------------------------------------------------------------------------------
+
+def splice_inputs():
+    old = pd.bdate_range("2026-11-02", "2026-11-12")
+    stocks = pd.DataFrame({"AAA": 0.01, "BBB": 0.02}, index=old)
+    etfs = pd.DataFrame({"SPY": 0.001, "IWF": 0.002, "IWD": 0.0}, index=old)
+    ix = pd.bdate_range("2015-12-31", "2026-11-20")
+    alp = pd.DataFrame({"AAA": 0.5, "BBB": 0.5, "SN": 0.03, "SPY": 0.01, "IWF": 0.0, "IWD": 0.0}, index=ix)
+    return stocks, etfs, alp
+
+
+def test_splice_keeps_yahoo_through_the_cache_date_and_continues_with_alpaca():
+    stocks, etfs, alp = splice_inputs()
+    s, e, info = AL.splice(stocks, etfs, alp, passed_result(b1=True))
+    assert info["switched"] and info["joiners"] == ["SN"] and info["joiner_start"] == "2016-01-04"
+    assert (s.loc[stocks.index, "AAA"] == 0.01).all()                      # never replaced
+    assert s.loc[:"2026-11-12", "AAA"].dropna().eq(0.01).all()
+    assert (s.loc["2026-11-13":, "AAA"] == 0.5).all()
+    assert s["SN"].first_valid_index() == pd.Timestamp("2016-01-04") and s.loc["2016-01-04", "SN"] == 0.03
+    assert e.loc["2026-11-12", "SPY"] == 0.001 and e.loc["2026-11-13", "SPY"] == pytest.approx(np.log1p(0.01))
+    assert info["stocks_end"] == "2026-11-20" and info["etfs_end"] == "2026-11-20"
+
+
+def test_splice_without_b1_starts_joiners_in_the_tested_window():
+    stocks, etfs, alp = splice_inputs()
+    s, _, info = AL.splice(stocks, etfs, alp, passed_result(b1=False))
+    assert s["SN"].first_valid_index() == pd.Timestamp("2026-01-02") and info["joiner_start"] == "2026-01-02"
+
+
+def test_no_splice_without_a_passed_result():
+    stocks, etfs, alp = splice_inputs()
+    s, e, info = AL.splice(stocks, etfs, alp, None)
+    assert not info["switched"] and "has not run yet" in info["reason"]
+    assert s is stocks and e is etfs
+    s, e, info = AL.splice(stocks, etfs, pd.DataFrame(), passed_result())
+    assert not info["switched"] and "nothing has been downloaded" in info["reason"]

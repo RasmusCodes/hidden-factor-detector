@@ -60,6 +60,9 @@ What this means for the terminal:
   days around the negative settlement). The spot series has one extreme day: 2020-04-21, -51%, measured
   from the last positive price (18.31 on 2020-04-17) because the -36.98 print of 2020-04-20 is treated as
   missing. The energy-equity factor ENERGY_EQ (French "Oil" minus the market) stays in as well.
+  On 2026-12-16 the futures series was retired (EIA stopped publishing futures prices after 2024-04-05,
+  and Yahoo disallows scripts), and the local OIL became the spot series itself. The energy test can no
+  longer be re-run, so `scripts/validate_proxies.py` carries the result above over unchanged.
 - **Growth**: GROWTH_BM is accepted, but it correlates -0.93 with HML: in public data, growth is close to
   the mirror image of value, because both sides are sorted on book-to-market. Russell's growth index
   also uses analysts' growth forecasts and past sales growth, which no public-domain source provides.

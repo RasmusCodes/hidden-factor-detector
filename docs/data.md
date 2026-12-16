@@ -5,9 +5,10 @@ Two kinds of data feed the factor library:
 - **Public sources**, downloaded by `scripts/refresh_data.py` (module `hfd.sources`) into
   `data/raw/public`. Each one's robots.txt allows these paths (checked 2026-12-09). Requests carry a
   generic User-Agent.
-- **Local-only caches** that sibling projects on the author's machine fetched earlier (CRSP via WRDS,
-  Yahoo), read in place and never redistributed. Set `HFD_SOURCES` to point at another folder with the
-  same layout.
+- **Local-only data**, never redistributed: caches that sibling projects on the author's machine fetched
+  earlier (CRSP via WRDS, read in place; Yahoo, copied once into `data/raw/local/yahoo_frozen`) and
+  Alpaca prices downloaded with the user's own key (`data/raw/local/alpaca`). Set `HFD_SOURCES` to
+  point at another folder with the same layout as the sibling projects.
 
 `hfd.build.build` (run by the refresh, or alone by `scripts/build_data.py`) writes `data/processed/`
 and `data/processed/manifest.json`: every source file with its SHA-256, end date and download status,
@@ -23,24 +24,49 @@ terminal), each factor's first and last date, and the checks below.
 | 6 size x book-to-market portfolios, daily | same | 1926-07 .. 2026-10-30 | GROWTH_BM (big low-B/M minus big high-B/M) | No |
 | Gurkaynak-Sack-Wright zero-coupon yields | [Federal Reserve](https://www.federalreserve.gov/data/nominal-yield-curve.htm) `feds200628.csv` | 10y from 1971-08 .. 2026-12-04 | RATES | No |
 | Daily par yield curve, nominal and real (TIPS) | [U.S. Treasury](https://home.treasury.gov/policy-issues/financing-the-government/interest-rate-statistics), one CSV per year from 2003 | 2003-01 .. 2026-12-11 | INFL_TSY (10y nominal minus 10y real); RF after the French data (3-month bill) | No |
-| Cushing WTI spot price, daily | [EIA](https://www.eia.gov/dnav/pet/hist/RWTCD.htm) `RWTCd.xls` | 1986-01 .. 2026-12-08 | OIL_EIA | No |
+| Cushing WTI spot price, daily | [EIA](https://www.eia.gov/dnav/pet/hist/RWTCD.htm) `RWTCd.xls` | 1986-01 .. 2026-12-08 | OIL_EIA, and OIL in the local library | No |
 | Retail electricity sales by state, monthly | [EIA-861M](https://www.eia.gov/electricity/data/eia861m/) `sales_revenue.xlsx` | 2010-01 .. 2026-09 | electricity demand: 12-month log growth of US sales and its monthly change ("news") | No |
 | BAA10Y, T10YIE, DGS3MO | FRED (answers intermittently; a failed fetch keeps the previous copy, and contagion-lab's copy is used if it ends later) | 1986 / 2003 / 1981 .. 2026-12-10 | CREDIT, INFLATION (local only) | No |
+| S&P 500 constituents (ticker, GICS sector and sub-industry) and index changes | Wikipedia article pages `List_of_S&P_500_companies` and `Historical_components_of_the_S&P_500` (only /wiki/ pages: robots.txt disallows /w/ and /api/ and is checked before each download; `hfd.membership`) | as of the download | which stocks make up the GICS sector factors, SEMIS and the local panel | No |
+
+Membership: the constituents table is the membership; a change from the last 30 days that has taken
+effect but is not in the table yet is applied on top, and a future change is pending (its joiner is
+downloaded from Alpaca beforehand, so its history is ready). In December 2026 that means SN and RKT
+in, AES and TECH out (both acquired), and LNG and ROIV in for ARE and MOS on 2026-12-21. A joiner
+without a GICS label stays out of the sector factors until the table lists it. When the pages are
+missing or no longer parse, the build falls back to the frozen labels of 2026-11-12. The sector
+factors use today's members over their whole history (see the survivorship note below), so a
+membership change revises their past values: dropping AES and TECH moved G:Utilities by up to 1.8 and
+G:Health Care by up to 0.4 percentage points on a day. Each refresh records these revisions in the
+manifest (`checks.revision_vs_previous`) and warns above 1 point.
 
 The Ken French library is updated once a month, a few weeks after the month closes; the daily
 trading calendar is the French calendar, extended past the last French day with weekdays minus the
 regular NYSE holidays (`hfd.sources.nyse_days`; unscheduled closures are not known there).
 
-## Local-only sources (frozen)
+## Local-only sources
 
-| Data | Source (as cached) | Span | Used for |
+| Data | Source | Span | Used for |
 |---|---|---|---|
 | CRSP daily and monthly stock file, S&P 500 ever-members, point-in-time membership, delisting returns | WRDS (via the statarb project's build) | 1962-01 .. 2024-12 | E1-E5 (licensed) |
-| SPY, IWF, IWD, WTI front-month futures | Yahoo (contagion-lab cache) | 1999/2000 .. 2026-11-12 | MKT_SPY, GROWTH, OIL |
-| S&P 500 current/recent members' daily returns + GICS sub-industries | Yahoo + Wikipedia (statarb free panel) | 1995 .. 2026-11-12 | SEMIS, AI_INFRA, POWER, GICS sector factors, C1, local 20-stock sample |
+| SPY, IWF, IWD (log returns of the adjusted close) | Yahoo (contagion-lab cache), copied to `data/raw/local/yahoo_frozen`; then Alpaca | 1999/2000 .. 2026-11-12, then Alpaca | MKT_SPY, GROWTH |
+| S&P 500 current/recent members' daily total returns | Yahoo (statarb free panel), copied to `data/raw/local/yahoo_frozen`; then Alpaca | 1995 .. 2026-11-12, then Alpaca | SEMIS, AI_INFRA, POWER, GICS sector factors, C1, local 20-stock sample |
 
-The Yahoo series are not refreshed: Yahoo's robots.txt disallows scripts, and no other allowed source
-is set up. The manifest marks them "not refreshed".
+Yahoo's robots.txt disallows scripts, so the Yahoo series end on 2026-11-12 (the copy in
+`data/raw/local/yahoo_frozen` keeps the build independent of later changes in the other projects;
+`snapshot.json` lists the SHA-256 hashes). Alpaca's free Basic market-data plan (SIP feed, with a
+paper-account key pair stored as user environment variables; README, "Alpaca keys") continues them from
+2026-11-13, only after the overlap test fixed in [alpaca_overlap_rule.md](alpaca_overlap_rule.md) has
+passed. Days through 2026-11-12 stay Yahoo. Index joiners with no Yahoo data take Alpaca's history (from
+2016 if the back-history check B1 holds, else from 2026-01-02). Until the test has passed, or whenever
+the keys are missing, the series stay at their last date and the manifest says why. Alpaca prices are
+stored in `data/raw/local/alpaca` and never committed or published.
+
+The WTI front-month futures series (Yahoo CL=F, contagion-lab cache) that OIL used to be was retired on
+2026-12-16: EIA stopped publishing NYMEX futures prices after 2024-04-05, and Yahoo disallows scripts,
+so no allowed source continues it. OIL is now the EIA Cushing spot price (the same series as OIL_EIA,
+which correlated 0.916 with the futures from 2016; see [public_proxies.md](public_proxies.md)). The
+manifest keeps a retired entry with the reason. The research vintage still has the futures series.
 
 ## Public proxies in the web terminal
 
@@ -90,7 +116,7 @@ What the first refresh (2026-12-14) changed against the vintage, on common dates
   windows go without RATES.
 - Credit from 1986, inflation from 2003, growth (IWF - IWD) from 2000: older windows simply do not
   have them.
-- The Yahoo panel contains only stocks that are (or recently were) S&P 500 members, so anything
+- The local S&P 500 panel contains only stocks that are (or recently were) S&P 500 members, so anything
   built from it (the theme baskets, the GICS sector factors, case study C1) is survivorship-biased.
   It is used to describe present-day risk, never to backtest.
 - AI_INFRA and POWER are named lists chosen with 2026 knowledge (hindsight). They are frozen in the

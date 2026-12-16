@@ -12,6 +12,8 @@ its robots.txt allows these paths (checked 2026-12-09):
                             sales, monthly (public domain)
   FRED                      BAA10Y, T10YIE, DGS3MO for the local-only series. FRED often times out
                             from this machine, so a failed fetch keeps the previous copy.
+  Wikipedia                 S&P 500 constituents and index changes, two /wiki/ article pages
+                            (hfd.membership; robots.txt is checked before each download)
 
 A fetch never deletes or truncates a good copy: a download is written to a temporary file, checked
 (signature and expected header), and only then replaces the old file.
@@ -77,6 +79,8 @@ def _looks_right(content: bytes, kind: str, expect: str | None) -> str | None:
             return "HTML page instead of CSV"
         if expect and expect not in head:
             return f"expected '{expect}' near the top"
+    if kind == "html" and expect and expect not in content.decode("utf-8", errors="replace"):
+        return f"expected '{expect}' in the page"
     return None
 
 
@@ -144,6 +148,8 @@ def fetch_all(raw: Path, today: date | None = None, fred: bool = True, log=print
                 out[f"fred_{sid}"] = fetch(FRED_URL.format(sid=sid), raw / "fred" / f"{sid}.csv", "csv",
                                            expect="observation_date", session=s, timeout=30, retries=1)
                 log(f"  fred {sid}: {out[f'fred_{sid}']['status']}")
+        from . import membership                         # imported here: membership imports this module
+        out.update(membership.fetch_pages(raw / "wikipedia", s, log=log))
     return out
 
 

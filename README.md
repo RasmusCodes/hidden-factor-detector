@@ -30,7 +30,7 @@ python -m venv .venv
 .venv\Scripts\activate            # Windows; source .venv/bin/activate elsewhere
 pip install -r requirements.txt
 pip install --no-deps -e .
-python -m pytest                   # 85 tests, about 3 minutes
+python -m pytest                   # 121 tests, about 2 minutes
 python -u scripts/refresh_data.py  # download the public data and build the factor library
 streamlit run app/dashboard.py --server.port 8897
 ```
@@ -66,7 +66,8 @@ python -u scripts/refresh_data.py --offline   # rebuild from the files already d
 The refresh downloads the public sources itself: the Ken French data library (factors, momentum,
 49 industries, 6 size / book-to-market portfolios), the Fed's Gurkaynak-Sack-Wright zero curve,
 Treasury nominal and real (TIPS) par yields, the EIA WTI spot price and EIA-861M electricity sales,
-and FRED (BAA10Y, T10YIE, DGS3MO) when it answers. A failed download keeps the previous copy, and
+FRED (BAA10Y, T10YIE, DGS3MO) when it answers, and the S&P 500 membership with GICS labels from two
+Wikipedia article pages (robots.txt is checked first). A failed download keeps the previous copy, and
 `data/raw/public/fetch_log.json` records every attempt. The new build goes to `data/processed.new`
 first; the swap is refused if a factor or file disappeared or an end date moved backwards, revisions
 of past values are measured and recorded, and the previous build stays in `data/processed.prev`.
@@ -75,9 +76,42 @@ the dashboard shows the end dates under the title and in the sidebar, the web te
 and Data tab. The Ken French library is updated once a month, so the daily sample (and the web
 terminal) ends at the last French month; rates, breakevens and oil run further.
 
-Not refreshed: the Yahoo series (SPY, IWF, IWD, WTI futures, and the S&P 500 stock panel behind
-SEMIS, AI_INFRA, POWER, the GICS sector factors and the 20-stock sample) stay at their 2026-11-12
-cache, because Yahoo's robots.txt disallows scripts and no other allowed source is set up.
+Local-only prices: the S&P 500 stock panel (behind SEMIS, AI_INFRA, POWER, the GICS sector factors and
+the 20-stock sample) and SPY, IWF, IWD (behind MKT_SPY and GROWTH) came from Yahoo, whose robots.txt
+disallows scripts, so they end on 2026-11-12; they are copied once into `data/raw/local/yahoo_frozen`.
+Alpaca's free market data (Basic plan, consolidated SIP feed) continues them from 2026-11-13, but only
+after the overlap test fixed in [docs/alpaca_overlap_rule.md](docs/alpaca_overlap_rule.md) has passed
+(`python -u scripts/alpaca_overlap_test.py` runs it once and saves the result in
+`data/raw/local/alpaca`). Without the keys, or before the test has passed, the refresh still runs:
+these series stay at their last date, and the manifest, the dashboard and `logs/refresh.log` say why.
+
+OIL is the EIA Cushing spot price, the same series as OIL_EIA. The Yahoo front-month futures series it
+used to be was retired on 2026-12-16: EIA stopped publishing futures prices after 2024-04-05, and Yahoo
+disallows scripts.
+
+### Alpaca keys
+
+1. Create a free Alpaca account and use only its paper-trading account: generate a paper API key pair
+   in its dashboard. Market data on the Basic plan needs no funding and no live account.
+2. Store the pair as user environment variables. Type each value at a masked prompt, so it never shows
+   on screen or lands in the shell history:
+
+   ```powershell
+   [Environment]::SetEnvironmentVariable("APCA_API_KEY_ID", [Net.NetworkCredential]::new("", (Read-Host "Alpaca key ID" -AsSecureString)).Password, "User")
+   ```
+
+   ```powershell
+   [Environment]::SetEnvironmentVariable("APCA_API_SECRET_KEY", [Net.NetworkCredential]::new("", (Read-Host "Alpaca secret key" -AsSecureString)).Password, "User")
+   ```
+
+3. Never put the keys in a file (no `.env`, script, notebook or config file) or on a command line. The
+   code reads them from the environment, or from the user environment in the registry when the process
+   started before they were set (an open terminal, the scheduled task), and sends them only to
+   `data.alpaca.markets`; it never prints, logs or writes them. To remove them, set each variable to
+   `$null` with the same command.
+
+The Basic plan allows 200 calls a minute and withholds the latest 15 minutes of SIP data; the client
+waits 0.35 s between calls, backs off on rate-limit replies, and asks only for completed sessions.
 
 Weekly task: `powershell -ExecutionPolicy Bypass -File scripts\register_refresh_task.ps1` registers
 the Windows task "hfd data refresh" (Thursdays 06:40; runs on battery, starts late if the laptop was
@@ -132,11 +166,13 @@ scripts/build_data.py` rebuilds `data/processed` from the downloaded files witho
 ```
 src/hfd/      engine (linalg, pca, nfactors, rotation, subspace, robust, fa, bayes_fa, dfm,
               regression, stats) and portfolio layer (io, factors, exposures, dynamics, qp,
-              construction, backtest, shocks, research, paths)
+              construction, backtest, shocks, research, paths); data layer (sources, membership,
+              frozen, alpaca, overlap, build)
 app/          Streamlit dashboard and Plotly chart builders
 web/          static web terminal (JavaScript engine port, SVG charts, public-data bundle, parity test)
 scripts/      data refresh and build, proxy test, experiments, analysis, figures, web export
-tests/        85 tests (engine checked against numpy / scipy / scikit-learn / statsmodels; parsers offline)
+tests/        121 tests (engine checked against numpy / scipy / scikit-learn / statsmodels; parsers and
+              downloads tested offline with mocked responses, no keys needed)
 reports/      pre-registration, experiment reports, figures
 samples/      public sample data (Ken French industries)
 results/      tables/ and key_numbers.json (per-window outputs stay local)
@@ -144,8 +180,8 @@ results/      tables/ and key_numbers.json (per-window outputs stay local)
 
 ## What is not in the repository
 
-CRSP data and anything at the level of individual CRSP stocks (licensed), the Yahoo-derived panel,
-theme baskets and local sample, the FRED copies and the downloaded public files;
+CRSP data and anything at the level of individual CRSP stocks (licensed), the Yahoo and Alpaca price
+data, the theme baskets and local sample built from them, the FRED copies and the downloaded public files;
 `scripts/refresh_data.py` downloads the public ones and builds the rest from local caches. Aggregate
 results (tables, figures, key numbers) are included.
 

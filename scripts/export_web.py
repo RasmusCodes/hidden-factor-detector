@@ -191,7 +191,8 @@ def factors_meta(val: pd.DataFrame) -> list[dict]:
                 raise ValueError(f"{f} is marked as a proxy but has no row in proxy_validation.csv")
             v = v.iloc[0]
             loc = FACTOR_INFO[fi["proxy_for"]]
-            row["proxy"] = {"for": v["exposure"], "local": fi["proxy_for"], "localSource": loc["source"],
+            # the local series as it was when the proxy test ran (OIL was Yahoo futures then)
+            row["proxy"] = {"for": v["exposure"], "local": fi["proxy_for"], "localSource": loc.get("tested_as", loc["source"]),
                             "corr": float(v["corr"]), "days": int(v["n_days"]), "start": v["start"], "end": v["end"]}
         out.append(row)
     return out

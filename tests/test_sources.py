@@ -8,7 +8,7 @@ import pytest
 
 from hfd import factors as fl
 from hfd import sources as S
-from hfd.build import series_end_summary, zero_coupon_return
+from hfd.build import OIL_RETIRED, series_end_summary, zero_coupon_return
 
 FRENCH_TEXT = """This file was created by CMPT_ME_BEME_RETS_DAILY using the 202610 CRSP database.
 
@@ -143,12 +143,27 @@ def test_series_end_summary_rows():
         "french_ff3": {"end": "2026-10-30", "fetch_status": "updated", "fetched_utc": "2026-12-12T03:00:00+00:00"},
         "french_ff5": {"end": "2026-10-30", "fetch_status": "unchanged", "fetched_utc": "2026-12-12T03:00:00+00:00"},
         "fed_gsw": {"end": "2026-12-04", "fetch_status": "failed", "fetched_utc": "2026-12-12T03:01:00+00:00"},
-        "yahoo_etfs_futures": {"end": "2026-11-12", "fetch_status": "not fetched by this project"}}}
+        "etf_prices": {"end": "2026-11-12", "fetch_status": "not fetched by this project", "refreshable": False,
+                       "note": "not refreshed: the Alpaca keys are not set (APCA_API_KEY_ID, APCA_API_SECRET_KEY)"},
+        "sp500_panel": {"end": "2026-12-15", "fetch_status": "updated", "refreshable": True,
+                        "fetched_utc": "2026-12-17T11:40:00+00:00"},
+        "yahoo_wti_futures": {"end": "2026-11-12", "fetch_status": "retired", "note": OIL_RETIRED, "retired": True,
+                              "refreshable": False}}}
     rows = {r["source"]: r for r in series_end_summary(man)}
     assert rows["Ken French data library"]["end"] == "2026-10-30" and rows["Ken French data library"]["status"] == "fetched"
     assert rows["Federal Reserve GSW zero curve"]["status"].startswith("failed")
-    y = rows["Yahoo ETFs and WTI futures (contagion-lab cache)"]
-    assert not y["refreshable"] and "robots.txt" in y["status"]
+    e = rows["SPY, IWF, IWD (Yahoo to 2026-11-12, then Alpaca)"]
+    assert not e["refreshable"] and "keys are not set" in e["status"] and not e["retired"]
+    p = rows["S&P 500 stock panel (Yahoo to 2026-11-12, then Alpaca)"]
+    assert p["refreshable"] and p["status"] == "fetched" and p["end"] == "2026-12-15"
+    w = rows["WTI front-month futures (Yahoo CL=F)"]
+    assert w["retired"] and not w["refreshable"] and w["status"].startswith("retired") and "2024-04-05" in w["status"]
+
+
+def test_oil_is_the_eia_spot_series_and_keeps_the_series_the_proxy_test_used():
+    oil = fl.FACTOR_INFO["OIL"]
+    assert "EIA" in oil["source"] and oil["start"] == "1986-01" and "futures" in oil["tested_as"]
+    assert not oil["redistributable"]                       # shipped in the terminal under OIL_EIA only
 
 
 def test_web_factor_set_is_public_and_labelled():

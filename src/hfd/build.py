@@ -5,11 +5,14 @@ Public series are read from data/raw/public, downloaded by scripts/refresh_data.
 Ken French factors, momentum, 49 industries and 6 size / book-to-market portfolios; the Fed GSW zero
 curve; Treasury nominal and real par yields; the EIA WTI spot price and EIA-861M electricity sales;
 FRED BAA10Y and T10YIE when a copy exists (FRED is intermittent: of this project's copy and
-contagion-lab's, the one with the later end date is used).
-Local-only series come from sibling projects' caches when they exist and are skipped otherwise: Yahoo
-SPY / IWF / IWD / WTI futures (contagion-lab) and the statarb Yahoo S&P 500 panel with GICS labels.
-Neither has an allowed refresh source (Yahoo's robots.txt disallows scripts), so they stay frozen at
-their cache date; the manifest says so.
+contagion-lab's, the one with the later end date is used); S&P 500 membership and GICS labels from
+Wikipedia's /wiki/ pages (hfd.membership).
+Local-only series: the Yahoo S&P 500 stock panel and SPY / IWF / IWD, copied once from statarb's and
+contagion-lab's caches into data/raw/local/yahoo_frozen (hfd.frozen). Yahoo's robots.txt disallows
+scripts, so they end on 2026-11-12. Alpaca continues them from 2026-11-13 only after the overlap test
+of docs/alpaca_overlap_rule.md has passed (hfd.alpaca.splice); until then they stay frozen and the
+manifest says why. OIL is the EIA Cushing spot price: the Yahoo front-month futures series it used to be
+was retired on 2026-12-16 (EIA stopped publishing futures prices after 2024-04-05).
 
 The published research results were computed on the frozen vintage data/vintages/research-2026-11-28
 (the same sources as cached by other projects on 2026-11-28; see docs/data.md).
@@ -24,15 +27,20 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from . import alpaca as AL
 from . import factors as fl
+from . import frozen, membership
 from . import sources as S
-from .paths import LOCAL_SAMPLES, PUBLIC_RAW, SAMPLES, SRC
+from .paths import ALPACA_DIR, FROZEN_DIR, LOCAL_SAMPLES, PUBLIC_RAW, SAMPLES, SRC
 
 GAP_LIMIT_DAYS = 10        # a longer gap inside a recent daily source means a missing download
 GAP_CHECK_FROM = "2003-01-01"
 LOCAL_SAMPLE_NAMES = ["NVDA", "AVGO", "MSFT", "VST", "CEG", "NEE", "ETN", "PWR", "GE", "EQIX", "DLR", "PLD", "ANET",
                       "JPM", "UNH", "PG", "KO", "XOM", "AMZN", "COST"]
 NO_REFRESH = "not refreshed: Yahoo's robots.txt disallows scripts and no other allowed source is set up"
+OIL_RETIRED = ("retired 2026-12-16: OIL is now the EIA Cushing WTI spot price. EIA stopped publishing NYMEX "
+               "futures prices after 2024-04-05 and Yahoo's robots.txt disallows scripts, so no allowed source "
+               "continues the front-month futures series")
 
 
 def zero_coupon_return(y: pd.DataFrame, mat: float = 10.0) -> pd.Series:
@@ -73,9 +81,42 @@ def _write_csv(df: pd.DataFrame, path: Path, **kw) -> None:
     df.to_csv(path, lineterminator="\n", **kw)
 
 
+def local_universe(members, pending=()) -> list[str]:
+    """Tickers the local panels need from Alpaca: the members (and pending joiners), the named basket and
+    sample names, and SPY / IWF / IWD."""
+    names = list(members) + list(pending) + fl.AI_INFRA_NAMES + fl.POWER_NAMES + LOCAL_SAMPLE_NAMES + list(AL.ETFS)
+    return sorted(dict.fromkeys(n for n in names if n))
+
+
+def load_membership(raw: Path, today, frozen_sec: pd.DataFrame | None) -> tuple[pd.DataFrame | None, dict]:
+    """Members with GICS labels (index sid) and a summary: Wikipedia when its pages parse, else the frozen
+    labels of 2026-11-12."""
+    info: dict = {}
+    try:
+        m = membership.load(Path(raw) / "wikipedia", today)
+        g = m["members"].copy()
+        info.update(source="wikipedia", asof=m["asof"], applied=m["applied"], pending=m["pending"])
+    except (FileNotFoundError, ValueError) as exc:
+        if frozen_sec is None:
+            return None, {"source": None, "error": str(exc)}
+        g = frozen_sec[frozen_sec["is_current_member"] == True].set_index("sid")[  # noqa: E712
+            ["name", "gics_sector", "gics_sub_industry"]]
+        info.update(source="frozen", error=str(exc), applied=[], pending=[])
+    g["is_current_member"] = True
+    info["members"] = int(len(g))
+    info["without_gics"] = sorted(g.index[g["gics_sector"].isna()])
+    if frozen_sec is not None:
+        before = set(frozen_sec.loc[frozen_sec["is_current_member"] == True, "sid"])  # noqa: E712
+        info["joined_since_2026_11_12"] = sorted(set(g.index) - before)
+        info["left_since_2026_11_12"] = sorted(before - set(g.index))
+    return g, info
+
+
 def build(out: Path, raw: Path = PUBLIC_RAW, samples: Path | None = SAMPLES,
-          local_samples: Path | None = LOCAL_SAMPLES, log=print) -> dict:
+          local_samples: Path | None = LOCAL_SAMPLES, log=print, frozen_dir: Path = FROZEN_DIR,
+          alpaca_dir: Path = ALPACA_DIR, today=None) -> dict:
     out, raw = Path(out), Path(raw)
+    today = pd.Timestamp(today) if today is not None else pd.Timestamp(datetime.now(timezone.utc).astimezone(AL.ET).date())
     out.mkdir(parents=True, exist_ok=True)
     flog_p = raw / "fetch_log.json"
     flog = json.loads(flog_p.read_text(encoding="utf-8")) if flog_p.exists() else {}
@@ -156,33 +197,65 @@ def build(out: Path, raw: Path = PUBLIC_RAW, samples: Path | None = SAMPLES,
         source(f"fred_{sid}", p, _end(s), (f"fred_{sid}",),
                note=None if p.parent == raw / "fred" else "copy cached by contagion-lab (FRED did not answer this project)")
 
-    # Yahoo series cached by contagion-lab (local only, frozen)
-    cr = None
-    if SRC["contagion_returns"].exists():
-        cr = pd.read_parquet(SRC["contagion_returns"])
-        cr.index = pd.DatetimeIndex(cr.index)
-        source("yahoo_etfs_futures", SRC["contagion_returns"], _end(cr[["SPY", "IWF", "IWD", "WTI_F"]]), note=NO_REFRESH)
-    tr = sec = None
-    free = SRC["free_dir"]
-    if cr is not None and (free / "panel_tr.parquet").exists() and (free / "securities.parquet").exists():
-        tr = pd.read_parquet(free / "panel_tr.parquet")
-        tr.index = pd.DatetimeIndex(tr.index)
-        sec = pd.read_parquet(free / "securities.parquet")
-        source("yahoo_sp500_panel", free / "panel_tr.parquet", _end(tr), note=NO_REFRESH)
-        source("sp500_securities", free / "securities.parquet", None, note="GICS labels (Wikipedia, via statarb)")
+    # ---- local-only prices: the frozen Yahoo caches, continued by Alpaca once the overlap test passed --
+    etf = tr = sec = None
+    meta = frozen.ensure(frozen_dir, log=log)
+    if meta is not None:
+        tr, sec, etf = frozen.load(frozen_dir)
+        man["checks"]["frozen_snapshot"] = {"created_utc": meta["created_utc"], "end": meta["end"],
+                                            "sources_changed_since": frozen.drift(meta)}
+        alog = AL.read_log(alpaca_dir)
+        tr, etf, sp = AL.splice(tr, etf, AL.load_returns(alpaca_dir), AL.load_result(alpaca_dir))
+        if not sp["switched"] and alog.get("status") == "skipped" and "keys" in alog.get("reason", ""):
+            sp["reason"] = alog["reason"]             # no keys: say that rather than "test not run"
+        sp["keys"] = AL.key_status()                  # where each variable was found, never its value
+        sp["last_fetch"] = {k: alog[k] for k in ("status", "fetched_utc", "last_success_utc", "reason", "error",
+                                                 "new_values", "revised_names", "largest_revisions") if k in alog}
+        man["alpaca"] = sp
+        for key, path, df in (("etf_prices", frozen_dir / "etf_returns.parquet", etf),
+                              ("sp500_panel", frozen_dir / "panel_tr.parquet", tr)):
+            e = {"path": str(path), "sha256": S.sha256(path), "end": _end(df), "refreshable": sp["switched"],
+                 "note": sp["reason"], "fetch_status": "not fetched by this project"}
+            if sp["switched"]:
+                if alog.get("status") in ("updated", "unchanged", "failed"):
+                    e["fetch_status"] = alog["status"]
+                elif alog.get("reason"):
+                    e["note"] = alog["reason"]
+                e["fetched_utc"], e["last_success_utc"] = alog.get("fetched_utc"), alog.get("last_success_utc")
+            man["sources"][key] = e
+    man["sources"]["yahoo_wti_futures"] = {"path": f"{SRC['contagion_returns']} (column WTI_F, no longer read)",
+                                           "end": "2026-11-12", "fetch_status": "retired", "note": OIL_RETIRED,
+                                           "retired": True, "refreshable": False}
+    man["retired"] = [{"series": "WTI front-month futures (Yahoo CL=F, contagion-lab cache)", "was": "OIL",
+                       "now": "OIL = EIA Cushing WTI spot price (the same series as OIL_EIA)", "since": "2026-12-16",
+                       "reason": OIL_RETIRED}]
+
+    # ---- S&P 500 membership: Wikipedia, else the frozen labels of 2026-11-12 -------------------------
+    gics, minfo = load_membership(raw, today, sec)
+    man["membership"] = minfo
+    if minfo.get("source") == "wikipedia":
+        source("wikipedia_sp500", raw / "wikipedia" / "constituents.html", None,
+               ("wikipedia_constituents", "wikipedia_changes"),
+               note=f"{minfo['members']} members as of {minfo['asof']}")
+        ok = flog.get("wikipedia_constituents", {}).get("last_success_utc")
+        man["sources"]["wikipedia_sp500"]["end"] = ok[:10] if ok else None
+    elif gics is not None:
+        man["sources"]["wikipedia_sp500"] = {"path": str(raw / "wikipedia"), "end": "2026-11-12",
+                                             "fetch_status": "not fetched by this project",
+                                             "note": "membership of 2026-11-12 (frozen labels): " + minfo.get("error", "")}
 
     # ---- trading calendar: French days, then NYSE business days up to the last daily observation ---
     ends = [gsw["10.0"].dropna().index.max(), nom["10 Yr"].dropna().index.max(), wti.index.max()]
-    if cr is not None:
-        ends.append(cr["SPY"].dropna().index.max())
+    if etf is not None:
+        ends.append(etf["SPY"].dropna().index.max())
     last = max(ends)
     tail = S.nyse_days(french_end + pd.Timedelta(days=1), last) if last > french_end else pd.DatetimeIndex([])
     cal = fdays.union(tail)
     man["checks"]["calendar"] = {"french_end": str(french_end.date()), "tail_days": int(len(tail)),
                                  "tail_end": str(tail.max().date()) if len(tail) else None}
-    if cr is not None:
-        off = cr["SPY"].dropna().index.difference(cal)
-        man["checks"]["yahoo_days_not_in_calendar"] = [str(d.date()) for d in off][:20]
+    if etf is not None:
+        off = etf["SPY"].dropna().index.difference(cal)
+        man["checks"]["spy_days_not_in_calendar"] = [str(d.date()) for d in off][:20]
 
     # risk-free: French 1-month bill; after the French data, the Treasury 3-month bill yield / 252
     rf = rf_fr.reindex(cal)
@@ -219,10 +292,10 @@ def build(out: Path, raw: Path = PUBLIC_RAW, samples: Path | None = SAMPLES,
     oil, n = S.on_calendar(S.price_returns(wti), cal)
     man["zero_filled_days"]["OIL_EIA"] = n
     lib["OIL_EIA"] = oil
-    if cr is not None:
-        lib["MKT_SPY"] = cr["SPY"].reindex(cal) - rf
-        lib["GROWTH"] = (cr["IWF"] - cr["IWD"]).reindex(cal)
-        lib["OIL"] = cr["WTI_F"].reindex(cal)
+    lib["OIL"] = oil                      # the futures series OIL used to be is retired (OIL_RETIRED)
+    if etf is not None:
+        lib["MKT_SPY"] = etf["SPY"].reindex(cal) - rf
+        lib["GROWTH"] = (etf["IWF"] - etf["IWD"]).reindex(cal)
     if "T10YIE" in fred:
         d, n = S.on_calendar_changes(fred["T10YIE"].dropna().diff().iloc[1:], cal)
         man["zero_filled_days"]["INFLATION"] = n
@@ -231,10 +304,8 @@ def build(out: Path, raw: Path = PUBLIC_RAW, samples: Path | None = SAMPLES,
         d, n = S.on_calendar_changes(fred["BAA10Y"].dropna().diff().iloc[1:], cal)
         man["zero_filled_days"]["CREDIT"] = n
         lib["CREDIT"] = -7.0 * d / 100.0
-    gics = None
-    if tr is not None:
-        gics = sec.set_index("sid")[["name", "gics_sector", "gics_sub_industry", "is_current_member"]]
-        spy = cr["SPY"]
+    if tr is not None and gics is not None:
+        spy = etf["SPY"]
 
         def basket(names):
             names = [x for x in names if x in tr.columns]
@@ -263,13 +334,13 @@ def build(out: Path, raw: Path = PUBLIC_RAW, samples: Path | None = SAMPLES,
     # ---- market, industries, local panels -----------------------------------------------------------
     pd.DataFrame({"MKT_TOTAL": mkt_total, "RF": rf_fr}).to_parquet(out / "market_daily.parquet")
     i49.to_parquet(out / "industries49_daily.parquet")
-    if tr is not None:
+    if tr is not None and gics is not None:
         cur = gics[gics["gics_sector"].notna()]
         sect = {}
         for s_, members in cur.groupby("gics_sector").groups.items():
             cols = [m for m in members if m in tr.columns]
             b = tr[cols].mean(axis=1, skipna=True).where(tr[cols].notna().sum(axis=1) >= 3)
-            sect[f"G:{s_}"] = b - cr["SPY"]
+            sect[f"G:{s_}"] = b - etf["SPY"]
         pd.DataFrame(sect).loc["1999-01-04":].to_parquet(out / "gics_sectors_daily.parquet")
         keep = [c for c in cur.index if c in tr.columns]
         panel = tr.loc["2014-01-01":, keep]
@@ -299,38 +370,45 @@ def build(out: Path, raw: Path = PUBLIC_RAW, samples: Path | None = SAMPLES,
     return man
 
 
-GROUPS = [  # (name, manifest source keys, what it feeds, refreshable, short name)
+GROUPS = [  # (name, manifest source keys, what it feeds, refreshable: True / False / None = from the sources, short)
     ("Ken French data library", ["french_ff3", "french_ff5", "french_mom", "french_ind49", "french_six"],
      "MKT, SMB, HML, RMW, CMA, MOM, GROWTH_BM, the 49 industries and the industry factors", True, "Ken French"),
     ("Federal Reserve GSW zero curve", ["fed_gsw"], "RATES", True, "Fed GSW"),
     ("U.S. Treasury par yields (nominal and TIPS)", ["treasury_nominal", "treasury_real"],
      "INFL_TSY; the risk-free rate after the French data", True, "Treasury"),
-    ("EIA WTI spot price", ["eia_wti"], "OIL_EIA", True, "EIA WTI"),
+    ("EIA WTI spot price", ["eia_wti"], "OIL_EIA, and OIL in the local library", True, "EIA WTI"),
     ("EIA-861M electricity sales", ["eia_861m"], "electricity demand (monthly)", True, "EIA-861M"),
     ("FRED (BAA10Y, T10YIE)", ["fred_BAA10Y", "fred_T10YIE"], "CREDIT, INFLATION (local only)", True, "FRED"),
-    ("Yahoo ETFs and WTI futures (contagion-lab cache)", ["yahoo_etfs_futures"], "MKT_SPY, GROWTH, OIL (local only)",
-     False, "Yahoo ETFs"),
-    ("Yahoo S&P 500 panel (statarb cache)", ["yahoo_sp500_panel"],
-     "SEMIS, AI_INFRA, POWER, GICS sector factors, the 20-stock sample (local only)", False, "Yahoo S&P panel"),
+    ("S&P 500 membership (Wikipedia)", ["wikipedia_sp500"],
+     "which stocks make up the GICS sector factors, SEMIS and the local S&P panel", True, "Wikipedia"),
+    ("SPY, IWF, IWD (Yahoo to 2026-11-12, then Alpaca)", ["etf_prices"], "MKT_SPY, GROWTH (local only)", None, "ETFs"),
+    ("S&P 500 stock panel (Yahoo to 2026-11-12, then Alpaca)", ["sp500_panel"],
+     "SEMIS, AI_INFRA, POWER, GICS sector factors, the 20-stock sample (local only)", None, "S&P panel"),
+    ("WTI front-month futures (Yahoo CL=F)", ["yahoo_wti_futures"], "nothing: OIL is the EIA spot price since 2026-12-16",
+     False, "WTI futures"),
 ]
 
 
 def series_end_summary(man: dict) -> list[dict]:
-    """One row per source group: end date (earliest end among its files), fetch status, what it feeds."""
+    """One row per source group: end date (earliest end among its files), status, what it feeds. A group
+    that is not refreshed (frozen or retired) carries its source's note as the status."""
     rows = []
-    for name, keys, feeds, refreshable, short in GROUPS:
+    for name, keys, feeds, fixed, short in GROUPS:
         src = [man["sources"][k] for k in keys if k in man["sources"]]
         if not src:
             continue
         ends = [s["end"] for s in src if s.get("end")]
         st = [s.get("fetch_status") for s in src]
+        refreshable = fixed if fixed is not None else all(s.get("refreshable", False) for s in src)
         status = ("failed: previous copy used" if "failed" in st else "fetched" if any(x in ("updated", "unchanged") for x in st)
                   else src[0].get("note") or src[0].get("fetch_status"))
         if not refreshable:
-            status = NO_REFRESH
+            status = src[0].get("note") or NO_REFRESH
         rows.append({"source": name, "short": short, "feeds": feeds, "end": min(ends) if ends else None, "status": status,
-                     "refreshable": refreshable, "fetched_utc": max((s.get("fetched_utc") or "") for s in src) or None})
+                     "refreshable": refreshable, "retired": any(s.get("retired") for s in src),
+                     "fetched_utc": max((s.get("fetched_utc") or "") for s in src) or None})
     return rows
 
 
-__all__ = ["build", "zero_coupon_return", "series_end_summary", "GROUPS"]
+__all__ = ["build", "zero_coupon_return", "series_end_summary", "local_universe", "load_membership", "GROUPS",
+           "LOCAL_SAMPLE_NAMES", "OIL_RETIRED"]

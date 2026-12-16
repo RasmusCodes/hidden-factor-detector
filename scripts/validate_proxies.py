@@ -44,8 +44,18 @@ def main() -> None:
     a = ap.parse_args()
     lib = pd.read_parquet(a.processed / "factors_daily.parquet")
     lib.index = pd.DatetimeIndex(lib.index)
+    # since 2026-12-16 the local OIL is the EIA spot series itself (the Yahoo futures were retired): the
+    # energy test cannot be re-run, so its last result (against the futures) is carried over unchanged
+    same_oil = {"OIL", "OIL_EIA"} <= set(lib.columns) and lib["OIL"].equals(lib["OIL_EIA"])
+    prev_p = RESULTS / "tables" / "proxy_validation.csv"
+    carried = pd.DataFrame()
+    if same_oil and prev_p.exists():
+        prev = pd.read_csv(prev_p)
+        carried = prev[prev["exposure"] == "Energy"]
     rows = []
     for exposure, (local, cands) in CANDIDATES.items():
+        if exposure == "Energy" and same_oil:
+            continue
         for name, expr in cands:
             d = pd.concat([lib[local], series(lib, expr)], axis=1, keys=["local", "cand"]).loc[START:].dropna()
             c = float(d["local"].corr(d["cand"]))
@@ -58,6 +68,10 @@ def main() -> None:
         ok = g[g["passes"]]
         if len(ok):
             out.loc[ok["corr"].abs().idxmax(), "accepted"] = True
+    if len(carried):
+        order = {e: i for i, e in enumerate(CANDIDATES)}
+        out = pd.concat([out, carried[out.columns]], ignore_index=True)
+        out = out.sort_values("exposure", key=lambda s: s.map(order), kind="stable").reset_index(drop=True)
     # context for the accepted ones: correlation with the factors already in the terminal
     ctx = {}
     for _, r in out[out["accepted"]].iterrows():
@@ -69,6 +83,10 @@ def main() -> None:
     pd.set_option("display.width", 200)
     print(out.to_string(index=False))
     print("correlations of accepted candidates with terminal factors:", ctx)
+    if same_oil:
+        print("Energy: OIL is the EIA spot series since 2026-12-16; the futures-based result is carried over"
+              + ("" if len(carried) else " (no earlier table found)"))
+        return
     # robustness detail only (the rule above decides): without 2020-04-20..22 (negative WTI settlement)
     d = pd.concat([lib["OIL"], lib["OIL_EIA"]], axis=1).loc[START:].dropna()
     d = d.drop(d.loc["2020-04-20":"2020-04-22"].index)

@@ -1,6 +1,7 @@
 """Where the data live. Public sources are downloaded into data/raw/public by scripts/refresh_data.py;
 local-only caches (CRSP, Yahoo) belong to sibling projects on this machine (read-only; override their
-base folder with HFD_SOURCES). HFD_PROCESSED points the code at another processed folder, e.g. the
+base folder with HFD_SOURCES). The Yahoo caches are copied once into data/raw/local/yahoo_frozen, and
+Alpaca prices are stored in data/raw/local/alpaca. HFD_PROCESSED points the code at another processed folder, e.g. the
 frozen research vintage data/vintages/research-2026-11-28 that the published results were computed on."""
 from __future__ import annotations
 
@@ -12,6 +13,9 @@ SOURCES = Path(os.environ.get("HFD_SOURCES", ROOT.parent))  # RTS-HF/
 DATA = ROOT / "data"
 RAW = DATA / "raw"
 PUBLIC_RAW = RAW / "public"
+LOCAL_RAW = RAW / "local"                    # licensed or account-bound data: never committed or published
+ALPACA_DIR = LOCAL_RAW / "alpaca"            # Alpaca returns store, fetch log, overlap-test result
+FROZEN_DIR = LOCAL_RAW / "yahoo_frozen"      # snapshot of the Yahoo caches that end on 2026-11-12
 PROCESSED = Path(os.environ.get("HFD_PROCESSED", DATA / "processed"))
 VINTAGES = DATA / "vintages"
 RESULTS = ROOT / "results"

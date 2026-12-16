@@ -3,7 +3,8 @@
     streamlit run app/dashboard.py --server.port 8812
 
 Data: upload holdings + returns CSVs, or use a sample (49 Ken French industries; a 20-stock S&P 500
-sample if the local Yahoo-derived panel was built by scripts/build_data.py).
+sample if the local S&P 500 panel was built by scripts/build_data.py: Yahoo prices to 2026-11-12,
+continued by Alpaca once the overlap test of docs/alpaca_overlap_rule.md has passed).
 """
 from __future__ import annotations
 
@@ -62,7 +63,8 @@ def data_end_line(man: dict | None) -> str:
     parts = []
     for r in man["series_end"]:
         end = (r["end"] or "n/a")[:7] if "861M" in r["source"] else (r["end"] or "n/a")
-        parts.append(f"{r.get('short', r['source'])} {end}" + ("" if r.get("refreshable", True) else " (frozen)"))
+        tag = " (retired)" if r.get("retired") else ("" if r.get("refreshable", True) else " (frozen)")
+        parts.append(f"{r.get('short', r['source'])} {end}{tag}")
     return "Data to: " + " · ".join(parts) + f" | built {man['built_utc'][:10]}"
 
 
@@ -218,12 +220,24 @@ if not included:
     st.warning("Select at least one holding.")
     st.stop()
 fac_avail = [c for c in (lib.columns if lib is not None else []) if c != "RF"]
+# since 2026-12-16 OIL is the EIA spot series (OIL_EIA): offer it once. In the research vintage OIL is
+# still the Yahoo futures series, and both are offered.
+oil_is_spot = lib is not None and {"OIL", "OIL_EIA"} <= set(lib.columns) and lib["OIL"].equals(lib["OIL_EIA"])
+if oil_is_spot:
+    fac_avail = [c for c in fac_avail if c != "OIL_EIA"]
+
+
+def factor_label(f: str) -> str:
+    if f == "OIL" and lib is not None and "OIL" in lib.columns and not oil_is_spot:
+        return "OIL - Oil (WTI front-month futures, Yahoo; research vintage)"
+    return f"{f} - {fl.FACTOR_INFO.get(f, {}).get('label', f)}"
+
+
 default_f = [f for f in fl.F_DASHBOARD if f in fac_avail]
 if lib is not None:
     cover = lib.loc[pd.Timestamp(period[0]):pd.Timestamp(period[1]), default_f].notna().mean()
     default_f = [f for f in default_f if cover.get(f, 0) > 0.95]
-factor_names = st.sidebar.multiselect("Identified factors", fac_avail, default=default_f,
-                                      format_func=lambda f: f"{f} - {fl.FACTOR_INFO.get(f, {}).get('label', f)}")
+factor_names = st.sidebar.multiselect("Identified factors", fac_avail, default=default_f, format_func=factor_label)
 k = st.sidebar.slider("Statistical components (k)", 1, 10, 5)
 man = data_manifest()
 with st.sidebar.expander("Data end dates and sources"):

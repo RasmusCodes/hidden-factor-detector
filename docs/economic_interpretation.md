@@ -33,12 +33,12 @@ correlations between the two spaces. A component with R^2 >= 0.5 is labelled *id
 | Factor | Construction (source) | From | Units |
 |---|---|---|---|
 | MKT, SMB, HML, RMW, CMA, MOM | Ken French data library | 1926 / 1963 | long-short return |
-| MKT_SPY | SPY minus the risk-free rate (Yahoo) | 1999 | excess return |
+| MKT_SPY | SPY minus the risk-free rate (Yahoo to 2026-11-12, then Alpaca once its overlap test passed) | 1999 | excess return |
 | GROWTH | IWF minus IWD (Russell 1000 Growth minus Value) | 2000 | return; corr -0.80 with HML |
 | RATES | 10-year zero-coupon Treasury excess return from the Fed GSW curve | 1971 | -10% for +100 bp |
 | INFLATION | 7 x daily change in the 10-year breakeven (FRED T10YIE) | 2003 | long TIPS / short nominal, duration 7 |
 | CREDIT | -7 x daily change in Baa minus 10-year (FRED BAA10Y) | 1986 | spread position, positive = tightening |
-| OIL | WTI front-month futures | 2000 | return |
+| OIL | Cushing WTI spot price (EIA), the same series as OIL_EIA; until 2026-12-16 the Yahoo front-month futures, retired because no allowed source continues them | 1986 | return |
 | ENERGY_EQ, SEMIS_EQ | FF49 Oil and Chips industries minus the market | 1926 | return |
 | SEMIS | GICS semiconductors + equipment, current S&P 500 members, EW minus SPY | 1999 | return |
 | AI_INFRA | 16 named data-centre hardware / network / storage / facility stocks, EW minus SPY | 1999 | return |

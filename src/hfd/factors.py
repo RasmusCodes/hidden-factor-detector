@@ -38,8 +38,14 @@ FACTOR_INFO: dict[str, dict] = {
     "CREDIT": dict(label="Credit", kind="macro", source="-7 x daily change in Baa - 10y spread (FRED BAA10Y)",
                    start="1986-01", units="return of a duration-7 spread position (positive = spreads tighten)",
                    redistributable=False),
-    "OIL": dict(label="Oil", kind="macro", source="WTI front-month futures (Yahoo CL=F via contagion-lab)",
-                start="2000-08", units="futures return", redistributable=False),
+    # OIL was the Yahoo WTI front-month futures series until 2026-12-16; that series was retired (EIA stopped
+    # publishing futures prices after 2024-04-05, Yahoo disallows scripts) and OIL is now the EIA spot price,
+    # the same series as OIL_EIA. `tested_as` keeps the series the OIL_EIA proxy test compared against
+    # (docs/public_proxies.md). OIL stays marked local: the terminal ships the series under OIL_EIA.
+    "OIL": dict(label="Oil (WTI spot, EIA)", kind="macro",
+                source="WTI Cushing spot price, daily return (EIA RWTC); until 2026-12-16 Yahoo front-month futures (retired)",
+                start="1986-01", units="spot price return", redistributable=False,
+                tested_as="WTI front-month futures (Yahoo CL=F via contagion-lab)"),
     # public-domain stand-ins, validated in docs/public_proxies.md (scripts/validate_proxies.py)
     "GROWTH_BM": dict(label="Growth (book-to-market)", kind="style",
                       source="Ken French 6 size x book-to-market portfolios: big low-B/M minus big high-B/M",
