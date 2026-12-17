@@ -7,6 +7,11 @@ Alpaca data was downloaded (written 2026-12-16, before an Alpaca key existed), t
 whether Alpaca continues the series and how the two sources are joined. The thresholds are not
 changed after the numbers are seen. Rule id: `alpaca-overlap-v1`.
 
+**Amended on 2026-12-16, before any Alpaca data was downloaded** ([Amendment 1](#amendment-1-2026-12-16-the-iex-feed)
+at the end): a paper-only Alpaca account is entitled to IEX data only, so the feed is a setting. With
+the SIP feed (a full account) everything below holds unchanged; with the IEX feed the thresholds of
+Amendment 1 apply.
+
 ## Data compared
 
 - **Window:** return days 2026-01-02 to 2026-11-12 (about 218 NYSE days).
@@ -86,3 +91,94 @@ failed and which condition, and the numbers are reported.
 `scripts/alpaca_overlap_test.py` runs the test once and saves the result, with the rule id, to
 `data/raw/local/alpaca/overlap_result.json`. The build joins the sources only when that file says the
 test passed under rule `alpaca-overlap-v1`.
+
+## Amendment 1 (2026-12-16): the IEX feed
+
+**Why the rule changed.** The rule above assumed that the Basic plan's SIP feed comes with a paper
+account. Alpaca's Paper Trading page (docs.alpaca.markets/us/docs/paper-trading, read 2026-12-16)
+says that a paper-only account holder is "only entitled to receive and make use of IEX market data";
+the Basic plan's historical SIP data comes with a full (brokerage, identity-verified) account. This was
+found before any Alpaca data was downloaded: no Alpaca key existed and nothing had been requested. The
+SIP rule is kept unchanged for the full-account case; this amendment adds the rule for the IEX feed.
+No number in it was chosen after seeing Alpaca data.
+
+**The feed is a setting.** `HFD_ALPACA_FEED` is `iex` (the default, for a paper-only account) or
+`sip` (a full account). Any other value stops the Alpaca step: the feed never falls back to the other
+one. Every request names the feed. The test result and the stored returns are kept per feed
+(`overlap_result_<feed>.json` and `returns_<feed>.parquet` in `data/raw/local/alpaca`; they replace
+`overlap_result.json` above), and the build joins Alpaca data only with a passed result of the
+configured feed under that feed's rule id, so data of one feed is never used under the other's result.
+The feed is recorded in the result, the fetch log and the build manifest (the source notes read
+"Alpaca IEX feed" or "Alpaca SIP feed").
+
+| Feed | Account | Rule id | Thresholds |
+|---|---|---|---|
+| `sip` | full account | `alpaca-overlap-v1` | the rule above, unchanged |
+| `iex` | paper-only account | `alpaca-overlap-iex-v1` | this amendment |
+
+**What an IEX close is.** Alpaca's Market Data FAQ (read 2026-12-16): daily bars are aggregated from
+trades; extended-hours trades and odd-lot trades do not set a daily bar's close; a day without an
+eligible trade has no bar. With the IEX feed the trades are those of the IEX exchange alone, so the
+close is the last round-lot IEX trade of the regular session, not the official close (the closing
+auction of the listing exchange). The FAQ's example, Apple on 2023-09-29: IEX close 171.29 from a
+trade at 15:59:59 New York time, SIP close 171.21, 4.7 bp apart, with IEX carrying 1.8% of the day's
+volume (923,134 of 51,861,083 shares). If e(t) is a day's gap between the IEX close and the official
+close, an IEX return differs from the official one by about e(t) - e(t-1): a few bp a day for actively
+traded stocks, more for stocks with few IEX trades. These gaps do not accumulate (over any span the
+difference is the gap at the end minus the gap at the start), and they do not change the day classes
+(the raw, split-adjusted and all-adjusted bars share the same IEX closes).
+
+**Calibration, from the frozen Yahoo series only** (2026-01-02 to 2026-11-12, computed before any
+Alpaca data existed): daily volatility of the 503 stocks, median 2.10%, 5th percentile 1.23%, lowest
+0.97% (BRK-B); SPY 0.89%, IWF 1.27%, IWD 0.74%, the IWF - IWD spread (GROWTH) 1.07%; the GICS sector
+factors 0.80% (Industrials) to 1.87% (Energy); SEMIS 2.41%, AI_INFRA 2.66%, POWER 1.98%. A
+disagreement that adds independent noise with q times a series' variance lowers its correlation with
+the series to 1 / sqrt(1 + q): 0.995 for q = 1%, 0.98 for q = 4%.
+
+**Data compared:** as above (window, universe, `asof`, the three downloads, compared days, day
+classes), with `feed=iex`.
+
+**Tests per name (IEX).** A name is tested when Yahoo has at least 100 returns in the window (missing
+IEX bars must not make a stock "too short" and so untested); with fewer than 20 compared ordinary days,
+S1-S3 fail. These tests look for gross errors (wrong dates, a wrong symbol, a wrong split factor, a
+dividend stream booked by one source only, missing bars); the noise level is judged pooled (P4) and
+where the data are used (P3, P6).
+
+- **S1:** median |d| on ordinary days ≤ 25 bp (a misdated or wrong series disagrees by about a whole
+  daily move, well over 100 bp at 2026 volatility).
+- **S2:** at least 90% of ordinary days with |d| ≤ 50 bp.
+- **S3:** correlation on ordinary days ≥ 0.98 (noise below 4% of the stock's variance); ≥ 0.997 for
+  SPY, IWF and IWD (below 0.6%: they are MKT_SPY and GROWTH themselves).
+- **S4:** |d| ≤ 100 bp on every split day (a missed or wrong split factor moves the return by several
+  percent or more; a 2-for-1 split by 50%).
+- **S5:** |sum of d| over ordinary and small-distribution days ≤ 100 bp (close gaps do not
+  accumulate; a dividend stream booked by one source only does).
+- **S6:** Alpaca has a bar on at least 98% of the window days on which Yahoo has a return.
+
+**What fails the switch (IEX).** Alpaca's IEX feed replaces the frozen series only if all six
+conditions hold:
+
+- **P1 coverage:** as above, Alpaca bars in the window for at least 99% of the universe.
+- **P2:** at least 95% of the tested stocks pass S1-S6 (a stock with few IEX trades can miss the
+  per-name limits with nothing wrong in the data; the failures are listed).
+- **P3:** SPY, IWF and IWD are each tested and pass S1-S6, and the IWF - IWD spread of log returns
+  correlates ≥ 0.995 with Yahoo's on the days both ETFs are compared ordinary days (noise below 1% of
+  GROWTH's variance).
+- **P4:** pooled over every name's ordinary days, median |d| ≤ 8 bp and at least 95% of days with
+  |d| ≤ 50 bp (for normally distributed noise, a median of 8 bp is a variance below 1% of that of 95%
+  of the stocks).
+- **P5:** pooled over small-distribution days, median |d| ≤ 10 bp and at least 90% of days with
+  |d| ≤ 50 bp (a dividend booked by one source only moves its day by the dividend).
+- **P6:** each GICS sector factor and the SEMIS, AI_INFRA and POWER baskets, rebuilt from the Alpaca
+  returns, correlates ≥ 0.995 with the same factor built from the Yahoo returns over the window (noise
+  below 1% of the factor's variance; for the least volatile, G:Industrials, about 8 bp a day). The
+  factors are built as in the build: the equal-weighted mean of the members' simple returns on days
+  with at least three of them, minus SPY's log return from the same source; members and GICS labels of
+  2026-11-12; large-distribution days removed from both sources.
+
+**Joining (IEX):** as above, B1 included and unchanged. A day without an IEX bar is treated like a gap
+in the frozen panel: the previous close is carried over (at most five days) and the next return spans
+the gap.
+
+If the IEX test fails, the series stay frozen and the manifest says which condition failed; a full
+account can then be tested on the SIP feed under the rule above.
