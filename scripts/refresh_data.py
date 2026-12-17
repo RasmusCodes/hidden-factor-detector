@@ -11,10 +11,11 @@ Steps:
     Wikipedia pages with the S&P 500 membership. A failed download keeps the previous copy;
     data/raw/public/fetch_log.json records each attempt and the last success.
  2. Alpaca (hfd.alpaca.refresh): only when both keys are set (APCA_API_KEY_ID, APCA_API_SECRET_KEY)
-    and the overlap test of docs/alpaca_overlap_rule.md has passed, download the S&P 500 members,
-    pending joiners, SPY, IWF and IWD since the last stored day, plus the last 10 days again, into
-    data/raw/local/alpaca. Otherwise nothing is downloaded: those series stay at their last date and
-    data/raw/local/alpaca/fetch_log.json and the manifest say why.
+    and the overlap test of docs/alpaca_overlap_rule.md has passed for the configured feed
+    (HFD_ALPACA_FEED: iex by default, sip with a full account), download the S&P 500 members, pending
+    joiners, SPY, IWF and IWD from that feed since the last stored day, plus the last 10 days again,
+    into data/raw/local/alpaca. Otherwise nothing is downloaded: those series stay at their last date
+    and data/raw/local/alpaca/fetch_log.json and the manifest say why.
  3. Build into data/processed.new (hfd.build.build).
  4. Check it against the current data/processed: no factor or output file lost, no end date moved
     backwards, no fewer industry rows. Revisions of past values are measured and recorded in the

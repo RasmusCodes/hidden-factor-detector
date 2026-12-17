@@ -10,9 +10,11 @@ Wikipedia's /wiki/ pages (hfd.membership).
 Local-only series: the Yahoo S&P 500 stock panel and SPY / IWF / IWD, copied once from statarb's and
 contagion-lab's caches into data/raw/local/yahoo_frozen (hfd.frozen). Yahoo's robots.txt disallows
 scripts, so they end on 2026-11-12. Alpaca continues them from 2026-11-13 only after the overlap test
-of docs/alpaca_overlap_rule.md has passed (hfd.alpaca.splice); until then they stay frozen and the
-manifest says why. OIL is the EIA Cushing spot price: the Yahoo front-month futures series it used to be
-was retired on 2026-12-16 (EIA stopped publishing futures prices after 2024-04-05).
+of docs/alpaca_overlap_rule.md has passed for the configured feed (HFD_ALPACA_FEED: iex by default,
+sip with a full account; hfd.alpaca.splice); until then they stay frozen and the manifest says why. The
+manifest names the feed of the data spliced in. OIL is the EIA Cushing spot price: the Yahoo front-month
+futures series it used to be was retired on 2026-12-16 (EIA stopped publishing futures prices after
+2024-04-05).
 
 The published research results were computed on the frozen vintage data/vintages/research-2026-11-28
 (the same sources as cached by other projects on 2026-11-28; see docs/data.md).
@@ -205,11 +207,17 @@ def build(out: Path, raw: Path = PUBLIC_RAW, samples: Path | None = SAMPLES,
         man["checks"]["frozen_snapshot"] = {"created_utc": meta["created_utc"], "end": meta["end"],
                                             "sources_changed_since": frozen.drift(meta)}
         alog = AL.read_log(alpaca_dir)
-        tr, etf, sp = AL.splice(tr, etf, AL.load_returns(alpaca_dir), AL.load_result(alpaca_dir))
-        if not sp["switched"] and alog.get("status") == "skipped" and "keys" in alog.get("reason", ""):
-            sp["reason"] = alog["reason"]             # no keys: say that rather than "test not run"
+        try:                                          # the feed of the data spliced in (never a fallback)
+            feed, feed_src = AL.feed_setting()
+        except ValueError as exc:
+            feed, feed_src, sp = None, None, {"switched": False, "reason": f"not refreshed: {exc}", "feed": None}
+        if feed is not None:
+            tr, etf, sp = AL.splice(tr, etf, AL.load_returns(alpaca_dir, feed), AL.load_result(alpaca_dir, feed), feed)
+            if not sp["switched"] and alog.get("status") == "skipped" and alog.get("reason") == AL.NO_KEYS:
+                sp["reason"] = AL.NO_KEYS             # no keys: say that rather than "test not run"
+        sp["feed_source"] = feed_src
         sp["keys"] = AL.key_status()                  # where each variable was found, never its value
-        sp["last_fetch"] = {k: alog[k] for k in ("status", "fetched_utc", "last_success_utc", "reason", "error",
+        sp["last_fetch"] = {k: alog[k] for k in ("status", "feed", "fetched_utc", "last_success_utc", "reason", "error",
                                                  "new_values", "revised_names", "largest_revisions") if k in alog}
         man["alpaca"] = sp
         for key, path, df in (("etf_prices", frozen_dir / "etf_returns.parquet", etf),
@@ -217,6 +225,7 @@ def build(out: Path, raw: Path = PUBLIC_RAW, samples: Path | None = SAMPLES,
             e = {"path": str(path), "sha256": S.sha256(path), "end": _end(df), "refreshable": sp["switched"],
                  "note": sp["reason"], "fetch_status": "not fetched by this project"}
             if sp["switched"]:
+                e["feed"] = feed                       # provenance of every value after 2026-11-12
                 if alog.get("status") in ("updated", "unchanged", "failed"):
                     e["fetch_status"] = alog["status"]
                 elif alog.get("reason"):

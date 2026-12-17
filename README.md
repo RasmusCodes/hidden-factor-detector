@@ -30,7 +30,7 @@ python -m venv .venv
 .venv\Scripts\activate            # Windows; source .venv/bin/activate elsewhere
 pip install -r requirements.txt
 pip install --no-deps -e .
-python -m pytest                   # 121 tests, about 2 minutes
+python -m pytest                   # 130 tests, about 2 minutes
 python -u scripts/refresh_data.py  # download the public data and build the factor library
 streamlit run app/dashboard.py --server.port 8897
 ```
@@ -79,11 +79,15 @@ terminal) ends at the last French month; rates, breakevens and oil run further.
 Local-only prices: the S&P 500 stock panel (behind SEMIS, AI_INFRA, POWER, the GICS sector factors and
 the 20-stock sample) and SPY, IWF, IWD (behind MKT_SPY and GROWTH) came from Yahoo, whose robots.txt
 disallows scripts, so they end on 2026-11-12; they are copied once into `data/raw/local/yahoo_frozen`.
-Alpaca's free market data (Basic plan, consolidated SIP feed) continues them from 2026-11-13, but only
-after the overlap test fixed in [docs/alpaca_overlap_rule.md](docs/alpaca_overlap_rule.md) has passed
+Alpaca's free market data continues them from 2026-11-13, but only after the overlap test fixed in
+[docs/alpaca_overlap_rule.md](docs/alpaca_overlap_rule.md) has passed for the configured feed
 (`python -u scripts/alpaca_overlap_test.py` runs it once and saves the result in
-`data/raw/local/alpaca`). Without the keys, or before the test has passed, the refresh still runs:
-these series stay at their last date, and the manifest, the dashboard and `logs/refresh.log` say why.
+`data/raw/local/alpaca`). The feed follows the account: a paper-only account is entitled to the IEX
+feed only (one exchange's trades, so the close is the last IEX trade, not the official close; the
+default), a full account to the consolidated SIP feed. Each feed has its own thresholds, result and
+stored data, and the feed never changes by itself. Without the keys, or before the test has passed,
+the refresh still runs: these series stay at their last date, and the manifest, the dashboard and
+`logs/refresh.log` say why.
 
 OIL is the EIA Cushing spot price, the same series as OIL_EIA. The Yahoo front-month futures series it
 used to be was retired on 2026-12-16: EIA stopped publishing futures prices after 2024-04-05, and Yahoo
@@ -91,8 +95,17 @@ disallows scripts.
 
 ### Alpaca keys
 
-1. Create a free Alpaca account and use only its paper-trading account: generate a paper API key pair
-   in its dashboard. Market data on the Basic plan needs no funding and no live account.
+1. Create a free Alpaca account and generate an API key pair in its dashboard. Either kind works, and
+   neither needs funding:
+   - a **paper-only account** (sign-up with an email address): entitled to IEX data only. Leave
+     `HFD_ALPACA_FEED` unset (the default is `iex`).
+   - a **full account** (with identity verification): its Basic plan includes the SIP feed. Set the
+     feed (not a secret) once:
+
+     ```powershell
+     [Environment]::SetEnvironmentVariable("HFD_ALPACA_FEED", "sip", "User")
+     ```
+
 2. Store the pair as user environment variables. Type each value at a masked prompt, so it never shows
    on screen or lands in the shell history:
 
@@ -111,7 +124,9 @@ disallows scripts.
    `$null` with the same command.
 
 The Basic plan allows 200 calls a minute and withholds the latest 15 minutes of SIP data; the client
-waits 0.35 s between calls, backs off on rate-limit replies, and asks only for completed sessions.
+waits 0.35 s between calls, backs off on rate-limit replies, and asks only for completed sessions. A
+change of feed needs a new overlap test (`python -u scripts/alpaca_overlap_test.py`); until then the
+series stay where they are.
 
 Weekly task: `powershell -ExecutionPolicy Bypass -File scripts\register_refresh_task.ps1` registers
 the Windows task "hfd data refresh" (Thursdays 06:40; runs on battery, starts late if the laptop was
@@ -171,7 +186,7 @@ src/hfd/      engine (linalg, pca, nfactors, rotation, subspace, robust, fa, bay
 app/          Streamlit dashboard and Plotly chart builders
 web/          static web terminal (JavaScript engine port, SVG charts, public-data bundle, parity test)
 scripts/      data refresh and build, proxy test, experiments, analysis, figures, web export
-tests/        121 tests (engine checked against numpy / scipy / scikit-learn / statsmodels; parsers and
+tests/        130 tests (engine checked against numpy / scipy / scikit-learn / statsmodels; parsers and
               downloads tested offline with mocked responses, no keys needed)
 reports/      pre-registration, experiment reports, figures
 samples/      public sample data (Ken French industries)

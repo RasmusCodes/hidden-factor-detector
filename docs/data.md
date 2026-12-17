@@ -54,10 +54,14 @@ regular NYSE holidays (`hfd.sources.nyse_days`; unscheduled closures are not kno
 
 Yahoo's robots.txt disallows scripts, so the Yahoo series end on 2026-11-12 (the copy in
 `data/raw/local/yahoo_frozen` keeps the build independent of later changes in the other projects;
-`snapshot.json` lists the SHA-256 hashes). Alpaca's free Basic market-data plan (SIP feed, with a
-paper-account key pair stored as user environment variables; README, "Alpaca keys") continues them from
-2026-11-13, only after the overlap test fixed in [alpaca_overlap_rule.md](alpaca_overlap_rule.md) has
-passed. Days through 2026-11-12 stay Yahoo. Index joiners with no Yahoo data take Alpaca's history (from
+`snapshot.json` lists the SHA-256 hashes). Alpaca's free market data (a key pair stored as user
+environment variables; README, "Alpaca keys") continues them from 2026-11-13, only after the overlap
+test fixed in [alpaca_overlap_rule.md](alpaca_overlap_rule.md) has passed for the configured feed. The
+feed follows the account (`HFD_ALPACA_FEED`): `iex` for a paper-only account, which is entitled to IEX
+data only (the trades of one exchange, so the close is the last IEX trade rather than the official
+close; tested under its own thresholds, Amendment 1), or `sip` for a full account (the consolidated
+tape). Each feed has its own result and stored returns; the manifest names the feed of the data spliced
+in. Days through 2026-11-12 stay Yahoo. Index joiners with no Yahoo data take Alpaca's history (from
 2016 if the back-history check B1 holds, else from 2026-01-02). Until the test has passed, or whenever
 the keys are missing, the series stay at their last date and the manifest says why. Alpaca prices are
 stored in `data/raw/local/alpaca` and never committed or published.

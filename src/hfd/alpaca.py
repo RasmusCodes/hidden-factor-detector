@@ -1,28 +1,34 @@
 """Alpaca Market Data: daily prices that continue the frozen Yahoo series after 2026-11-12.
 
 The S&P 500 stock panel and SPY / IWF / IWD came from Yahoo, whose robots.txt disallows scripts, so they
-stop at the cache date. Alpaca's free Basic market-data plan (it comes with a paper-trading account)
-serves the consolidated SIP feed for US-listed stocks and ETFs from 2016. Whether Alpaca may continue
-the Yahoo series is decided once, by the overlap test fixed in docs/alpaca_overlap_rule.md
-(scripts/alpaca_overlap_test.py, hfd.overlap). Until that test has passed, the refresh downloads nothing
-from Alpaca and the series stay at 2026-11-12.
+stop at the cache date. Alpaca's free market data serves daily bars of US-listed stocks and ETFs. Whether
+Alpaca may continue the Yahoo series is decided once per data feed, by the overlap test fixed in
+docs/alpaca_overlap_rule.md (scripts/alpaca_overlap_test.py, hfd.overlap). Until that test has passed
+for the configured feed, the refresh downloads nothing from Alpaca and the series stay at 2026-11-12.
 
-Basic-plan limits this module respects: at most 200 calls a minute (it waits 0.35 s between calls and
-backs off on HTTP 429 and server errors), and no SIP data from the latest 15 minutes (`end` is always at
-least 16 minutes in the past). It asks only for completed sessions: before 20:00 New York time, the
-latest day requested is the previous trading day.
+Feed: HFD_ALPACA_FEED, 'iex' (the default) or 'sip'. A paper-only Alpaca account is entitled to IEX
+data only (the trades of one exchange: the close is the last IEX trade of the session, not the official
+close); a full account's Basic plan includes the consolidated SIP feed. The feed never changes by
+itself: any other value stops the Alpaca step, every request names the feed, and the overlap result and
+the stored returns are kept per feed, so data of one feed is never used under the other.
 
-Keys: the user's paper-account key pair, stored as the user environment variables APCA_API_KEY_ID and
+Limits this module respects: at most 200 calls a minute (it waits 0.35 s between calls and backs off on
+HTTP 429 and server errors), and no SIP data from the latest 15 minutes (`end` is always at least 16
+minutes in the past, for both feeds). It asks only for completed sessions: before 20:00 New York time,
+the latest day requested is the previous trading day.
+
+Keys: the user's Alpaca key pair, stored as the user environment variables APCA_API_KEY_ID and
 APCA_API_SECRET_KEY (README, "Alpaca keys"). They are read from this process's environment, else from
 the user's environment in the registry (HKCU\\Environment), because a process started before the user
 set them (an open app, a scheduled task) does not have them in its environment. The values go only into
 the two request headers sent to data.alpaca.markets. They are never printed, logged or written, and
 they are removed from any error message.
 
-Store (data/raw/local/alpaca, never committed): returns.parquet holds daily close-to-close returns from
-`adjustment=all` bars (splits, dividends and spin-offs), one column per ticker in the panel's convention
-(BRK-B, not BRK.B); fetch_log.json records each refresh. Each refresh downloads the last 10 NYSE days
-again and records how much they moved.
+Store (data/raw/local/alpaca, never committed): returns_<feed>.parquet holds daily close-to-close
+returns from `adjustment=all` bars (splits, dividends and spin-offs), one column per ticker in the
+panel's convention (BRK-B, not BRK.B); overlap_result_<feed>.json the test result; fetch_log.json
+records each refresh with its feed. Each refresh downloads the last 10 NYSE days again and records how
+much they moved.
 """
 from __future__ import annotations
 
@@ -37,10 +43,12 @@ import numpy as np
 import pandas as pd
 
 from . import sources as S
+from .overlap import FEEDS, RULE_IDS, check_feed
 
 BARS_URL = "https://data.alpaca.markets/v2/stocks/bars"
 KEY_ID, KEY_SECRET = "APCA_API_KEY_ID", "APCA_API_SECRET_KEY"
-RULE_ID = "alpaca-overlap-v1"              # docs/alpaca_overlap_rule.md
+FEED_VAR, DEFAULT_FEED = "HFD_ALPACA_FEED", "iex"   # paper-only accounts are entitled to IEX data only
+NO_KEYS = "not refreshed: the Alpaca keys are not set (APCA_API_KEY_ID, APCA_API_SECRET_KEY; README, 'Alpaca keys')"
 MIN_INTERVAL = 0.35                        # seconds between calls: about 170 a minute, under the plan's 200
 SIP_DELAY = timedelta(minutes=16)          # the Basic plan withholds the latest 15 minutes of SIP data
 PAGE_LIMIT = 10_000                        # bars per page, counted over all symbols of a request
@@ -56,7 +64,15 @@ JOINER_FROM = pd.Timestamp("2015-12-31")   # names without Yahoo data: first ret
 JOINER_START_B1 = pd.Timestamp("2016-01-04")
 JOINER_START_NO_B1 = pd.Timestamp("2026-01-02")
 ETFS = ("SPY", "IWF", "IWD")
-RETURNS_FILE, LOG_FILE, RESULT_FILE = "returns.parquet", "fetch_log.json", "overlap_result.json"
+LOG_FILE = "fetch_log.json"
+
+
+def returns_file(feed: str) -> str:
+    return f"returns_{check_feed(feed)}.parquet"
+
+
+def result_file(feed: str) -> str:
+    return f"overlap_result_{check_feed(feed)}.json"
 
 
 class AlpacaError(RuntimeError):
@@ -111,6 +127,21 @@ def scrub(text: str, secrets) -> str:
     return text
 
 
+def feed_setting(env=None, reg=user_env) -> tuple[str, str]:
+    """(feed, where the setting came from). HFD_ALPACA_FEED from this process's environment, else the
+    user environment in the registry; unset means 'iex' ('default'), because a paper-only account is
+    entitled to IEX data only. Any value other than iex or sip (case and spaces ignored) raises
+    ValueError: the feed never falls back to the other one or to the default."""
+    env = os.environ if env is None else env
+    value, where = _lookup(FEED_VAR, env, reg)
+    if value is None:
+        return DEFAULT_FEED, "default"
+    feed = value.strip().lower()
+    if feed not in FEEDS:
+        raise ValueError(f"{FEED_VAR} is {value!r}; it must be 'iex' (paper-only account) or 'sip' (full account)")
+    return feed, where
+
+
 # ---------------------------------------------------------------------------------------------
 # dates and symbols
 # ---------------------------------------------------------------------------------------------
@@ -156,13 +187,15 @@ def _retry_wait(r, attempt: int) -> float:
 
 
 class Client:
-    """Daily bars from /v2/stocks/bars. `session` (requests-like), `sleep`, `clock` and `now` can be
-    replaced in tests; nothing here needs the network until get() is called."""
+    """Daily bars from /v2/stocks/bars for one data feed ('iex' or 'sip'), named in every request.
+    `session` (requests-like), `sleep`, `clock` and `now` can be replaced in tests; nothing here needs
+    the network until get() is called."""
 
-    def __init__(self, keys: tuple[str, str], session=None, min_interval: float = MIN_INTERVAL,
+    def __init__(self, keys: tuple[str, str], feed: str, session=None, min_interval: float = MIN_INTERVAL,
                  max_retries: int = MAX_RETRIES, sleep=time.sleep, clock=time.monotonic, now=None,
                  batch: int = BATCH, page_limit: int = PAGE_LIMIT):
         self._keys = (str(keys[0]), str(keys[1]))
+        self.feed = check_feed(feed)
         self._session = session
         self.min_interval, self.max_retries = min_interval, max_retries
         self.batch, self.page_limit = batch, page_limit
@@ -172,7 +205,7 @@ class Client:
         self.calls = 0
 
     def __repr__(self) -> str:                    # never shows the keys
-        return f"alpaca.Client(calls={self.calls})"
+        return f"alpaca.Client(feed={self.feed!r}, calls={self.calls})"
 
     def _headers(self) -> dict:
         return {"APCA-API-KEY-ID": self._keys[0], "APCA-API-SECRET-KEY": self._keys[1],
@@ -214,10 +247,10 @@ class Client:
                 self._sleep(wait)
         raise AlpacaError(f"gave up after {self.max_retries + 1} attempts: {err}")
 
-    def bars(self, symbols, start, end, adjustment: str = "all", asof=None, feed: str = "sip") -> pd.DataFrame:
+    def bars(self, symbols, start, end, adjustment: str = "all", asof=None) -> pd.DataFrame:
         """Daily closes of `symbols` (panel tickers) for the sessions from `start` to `end`, both
-        inclusive: a long frame with columns symbol (panel ticker), date (session date), close.
-        The request's end is clamped to 16 minutes before now (Basic plan)."""
+        inclusive, from this client's feed: a long frame with columns symbol (panel ticker), date
+        (session date), close. The request's end is clamped to 16 minutes before now (Basic plan)."""
         start, end = pd.Timestamp(start).date(), pd.Timestamp(end).date()
         end_ts = min(datetime(end.year, end.month, end.day, 23, 59, 59, tzinfo=timezone.utc), self._now() - SIP_DELAY)
         syms = sorted(dict.fromkeys(symbols))
@@ -225,7 +258,7 @@ class Client:
         for i in range(0, len(syms), self.batch):
             base = {"symbols": ",".join(to_alpaca(s) for s in syms[i:i + self.batch]), "timeframe": "1Day",
                     "start": f"{start.isoformat()}T00:00:00Z", "end": _rfc3339(end_ts), "adjustment": adjustment,
-                    "feed": feed, "limit": self.page_limit, "sort": "asc"}
+                    "feed": self.feed, "limit": self.page_limit, "sort": "asc"}
             if asof is not None:
                 base["asof"] = pd.Timestamp(asof).date().isoformat()
             token = None
@@ -269,8 +302,9 @@ def close_returns(bars: pd.DataFrame, days: pd.DatetimeIndex | None = None) -> p
     return r.astype(float)
 
 
-def load_returns(folder: Path) -> pd.DataFrame:
-    p = Path(folder) / RETURNS_FILE
+def load_returns(folder: Path, feed: str) -> pd.DataFrame:
+    """The stored returns of `feed` (each feed has its own file; they are never mixed)."""
+    p = Path(folder) / returns_file(feed)
     if not p.exists():
         return pd.DataFrame(index=pd.DatetimeIndex([]), dtype=float)
     df = pd.read_parquet(p)
@@ -278,12 +312,13 @@ def load_returns(folder: Path) -> pd.DataFrame:
     return df
 
 
-def save_returns(folder: Path, df: pd.DataFrame) -> None:
+def save_returns(folder: Path, df: pd.DataFrame, feed: str) -> None:
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
-    tmp = folder / (RETURNS_FILE + ".part")
+    name = returns_file(feed)
+    tmp = folder / (name + ".part")
     df.sort_index().sort_index(axis=1).to_parquet(tmp)
-    tmp.replace(folder / RETURNS_FILE)
+    tmp.replace(folder / name)
 
 
 def merge_returns(old: pd.DataFrame, new: pd.DataFrame, tol: float = 1e-9) -> tuple[pd.DataFrame, dict, int]:
@@ -320,12 +355,12 @@ def plan_downloads(store: pd.DataFrame, universe, yahoo_names) -> dict[pd.Timest
 
 
 def update(client: Client, folder: Path, universe, yahoo_names, now: datetime | None = None, log=print) -> dict:
-    """Download what the store lacks plus the last REFETCH_DAYS sessions again; merge and save. Returns
-    the log entry (no keys in it)."""
+    """Download what the client's feed store lacks plus the last REFETCH_DAYS sessions again; merge and
+    save. Returns the log entry (no keys in it)."""
     now = now or datetime.now(timezone.utc)
     end = last_complete_session(now)
     asof = pd.Timestamp(now.astimezone(ET).date())
-    store = load_returns(folder)
+    store = load_returns(folder, client.feed)
     plan = plan_downloads(store, universe, set(yahoo_names))
     parts, groups = [], []
     for start, names in sorted(plan.items()):
@@ -342,10 +377,11 @@ def update(client: Client, folder: Path, universe, yahoo_names, now: datetime | 
     new = new.loc[:, ~new.columns.duplicated()]
     merged, rev, added = merge_returns(store, new)
     if added or rev:
-        save_returns(folder, merged)
+        save_returns(folder, merged, client.feed)
     top = sorted(rev.items(), key=lambda kv: -kv[1])[:5]
     spy = merged["SPY"].last_valid_index() if "SPY" in merged.columns else None
-    return {"status": "updated" if (added or rev) else "unchanged", "calls": client.calls, "last_session": str(end.date()),
+    return {"status": "updated" if (added or rev) else "unchanged", "feed": client.feed, "calls": client.calls,
+            "last_session": str(end.date()),
             "groups": groups, "new_values": added, "revised_names": len(rev),
             "largest_revisions": {k: round(v, 8) for k, v in top}, "spy_end": str(spy.date()) if spy is not None else None}
 
@@ -354,22 +390,29 @@ def update(client: Client, folder: Path, universe, yahoo_names, now: datetime | 
 # the overlap result, the refresh step and the splice
 # ---------------------------------------------------------------------------------------------
 
-def load_result(folder: Path) -> dict | None:
-    p = Path(folder) / RESULT_FILE
+def load_result(folder: Path, feed: str) -> dict | None:
+    """The overlap result of `feed` (each feed has its own file)."""
+    p = Path(folder) / result_file(feed)
     return json.loads(p.read_text(encoding="utf-8")) if p.exists() else None
 
 
-def switch_allowed(result: dict | None) -> tuple[bool, str]:
-    """Whether Alpaca may continue the frozen series, and why (not)."""
+def switch_allowed(result: dict | None, feed: str) -> tuple[bool, str]:
+    """Whether Alpaca's `feed` may continue the frozen series, and why (not). Only a passed result of
+    the same feed, under that feed's rule id, allows it."""
+    name = check_feed(feed).upper()
     if result is None:
-        return False, ("not refreshed: the Alpaca overlap test has not run yet (it needs the Alpaca keys; "
-                       "docs/alpaca_overlap_rule.md)")
-    if result.get("rule_id") != RULE_ID:
-        return False, f"not refreshed: the overlap result is for rule {result.get('rule_id')!r}, not {RULE_ID!r}"
+        return False, (f"not refreshed: the Alpaca overlap test has not run yet for the {name} feed (it needs "
+                       "the Alpaca keys; docs/alpaca_overlap_rule.md)")
+    if result.get("feed") != feed:
+        return False, f"not refreshed: the overlap result is for the {result.get('feed')!r} feed, not {feed!r}"
+    if result.get("rule_id") != RULE_IDS[feed]:
+        return False, (f"not refreshed: the overlap result is for rule {result.get('rule_id')!r}, "
+                       f"not {RULE_IDS[feed]!r}")
     if not result.get("passed"):
         failed = [k for k, v in result.get("conditions", {}).items() if not v.get("pass")]
-        return False, f"not refreshed: the Alpaca overlap test failed ({', '.join(failed) or 'see the result'})"
-    return True, f"Alpaca after 2026-11-12 (overlap test passed {str(result.get('run_utc', ''))[:10]})"
+        return False, (f"not refreshed: the Alpaca overlap test failed for the {name} feed "
+                       f"({', '.join(failed) or 'see the result'})")
+    return True, f"Alpaca {name} feed after 2026-11-12 (overlap test passed {str(result.get('run_utc', ''))[:10]})"
 
 
 def write_log(folder: Path, entry: dict) -> None:
@@ -393,38 +436,48 @@ def read_log(folder: Path) -> dict:
 
 
 def refresh(folder: Path, universe, yahoo_names, env=None, reg=user_env, session=None, now=None, log=print) -> dict:
-    """The refresh step: download only when both keys are set and the overlap test passed; otherwise
-    record why the series stay where they are. A failed download keeps the stored data."""
+    """The refresh step: download only when the feed setting is valid, both keys are set and the overlap
+    test passed for that feed; otherwise record why the series stay where they are. A failed download
+    keeps the stored data."""
     entry = {"fetched_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"), "keys": key_status(env, reg)}
-    ok, why = switch_allowed(load_result(folder))
+    try:
+        feed, where = feed_setting(env, reg)
+    except ValueError as exc:
+        feed, where, bad = None, None, str(exc)
+    entry.update(feed=feed, feed_source=where)
     keys = load_keys(env, reg)
-    if keys is None:
-        entry.update(status="skipped", reason="not refreshed: the Alpaca keys are not set (APCA_API_KEY_ID, "
-                                              "APCA_API_SECRET_KEY; README, 'Alpaca keys')")
-    elif not ok:
-        entry.update(status="skipped", reason=why)
+    if feed is None:
+        entry.update(status="skipped", reason=f"not refreshed: {bad}")
+    elif keys is None:
+        entry.update(status="skipped", reason=NO_KEYS)
     else:
-        try:
-            entry.update(update(Client(keys, session=session), folder, universe, yahoo_names, now=now, log=log))
-        except Exception as exc:
-            entry.update(status="failed", error=scrub(f"{type(exc).__name__}: {exc}", keys)[:300])
+        ok, why = switch_allowed(load_result(folder, feed), feed)
+        if not ok:
+            entry.update(status="skipped", reason=why)
+        else:
+            try:
+                entry.update(update(Client(keys, feed, session=session), folder, universe, yahoo_names, now=now,
+                                    log=log))
+            except Exception as exc:
+                entry.update(status="failed", error=scrub(f"{type(exc).__name__}: {exc}", keys)[:300])
     write_log(folder, entry)
     log(f"  alpaca: {entry['status']}" + (f" ({entry.get('reason') or entry.get('error')})"
                                           if entry["status"] in ("skipped", "failed") else ""))
     return entry
 
 
-def splice(stocks: pd.DataFrame, etfs: pd.DataFrame, alp: pd.DataFrame, result: dict | None
+def splice(stocks: pd.DataFrame, etfs: pd.DataFrame, alp: pd.DataFrame, result: dict | None, feed: str
            ) -> tuple[pd.DataFrame, pd.DataFrame, dict]:
     """Join the frozen Yahoo series and Alpaca's ('Joining' in docs/alpaca_overlap_rule.md).
 
     stocks: simple returns to 2026-11-12; etfs: log returns of SPY, IWF, IWD to 2026-11-12 (the frozen
-    definitions); alp: the Alpaca store (simple returns). Yahoo values through 2026-11-12 are never
-    replaced. Names without Yahoo data take Alpaca's history from 2016-01-04 if B1 held, else from
-    2026-01-02. Without a passed overlap result, or with nothing stored, the frozen frames come back as
-    they are."""
-    ok, why = switch_allowed(result)
-    info: dict = {"switched": False, "reason": why}
+    definitions); alp: the Alpaca store of `feed` (simple returns); result: the overlap result of
+    `feed`. Yahoo values through 2026-11-12 are never replaced. Names without Yahoo data take Alpaca's
+    history from 2016-01-04 if B1 held, else from 2026-01-02. Without a passed overlap result for
+    `feed`, or with nothing stored, the frozen frames come back as they are. The returned info names
+    the feed (the provenance of every value after 2026-11-12)."""
+    ok, why = switch_allowed(result, feed)
+    info: dict = {"switched": False, "reason": why, "feed": feed}
     if not ok:
         return stocks, etfs, info
     if alp is None or alp.empty:
@@ -452,7 +505,8 @@ def splice(stocks: pd.DataFrame, etfs: pd.DataFrame, alp: pd.DataFrame, result: 
     return out, e_out, info
 
 
-__all__ = ["Client", "AlpacaError", "key_status", "load_keys", "user_env", "scrub", "to_alpaca", "from_alpaca",
-           "last_complete_session", "close_returns", "load_returns", "save_returns", "merge_returns",
+__all__ = ["Client", "AlpacaError", "key_status", "load_keys", "user_env", "scrub", "feed_setting", "to_alpaca",
+           "from_alpaca", "last_complete_session", "close_returns", "load_returns", "save_returns", "merge_returns",
            "plan_downloads", "update", "load_result", "switch_allowed", "write_log", "read_log", "refresh",
-           "splice", "RULE_ID", "ETFS", "FROZEN_END", "SPLICE_START"]
+           "splice", "returns_file", "result_file", "FEEDS", "RULE_IDS", "FEED_VAR", "DEFAULT_FEED", "ETFS",
+           "FROZEN_END", "SPLICE_START"]

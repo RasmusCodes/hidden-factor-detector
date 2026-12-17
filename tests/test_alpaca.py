@@ -7,6 +7,7 @@ import pandas as pd
 import pytest
 
 from hfd import alpaca as AL
+from hfd import overlap as OV
 from hfd import sources as S
 
 KEY, SECRET = "PKFAKEKEYID0001", "fAkEsEcReT-for-tests-only"
@@ -36,9 +37,9 @@ class Session:
         return r
 
 
-def make_client(session, **kw):
+def make_client(session, feed="iex", **kw):
     sleeps = []
-    c = AL.Client((KEY, SECRET), session=session, sleep=sleeps.append, clock=lambda: 0.0, now=lambda: NOW, **kw)
+    c = AL.Client((KEY, SECRET), feed, session=session, sleep=sleeps.append, clock=lambda: 0.0, now=lambda: NOW, **kw)
     return c, sleeps
 
 
@@ -65,6 +66,19 @@ def test_one_missing_key_means_no_keys_and_status_never_shows_values():
     assert KEY not in json.dumps(st)
 
 
+# ---- feed ----------------------------------------------------------------------------------------
+
+def test_feed_defaults_to_iex_and_any_other_value_stops_instead_of_falling_back():
+    assert AL.feed_setting({}, reg=lambda n: None) == ("iex", "default")
+    assert AL.feed_setting({AL.FEED_VAR: " SIP "}, reg=lambda n: "iex") == ("sip", "process environment")
+    assert AL.feed_setting({}, reg={AL.FEED_VAR: "iex"}.get) == ("iex", "user environment (registry)")
+    with pytest.raises(ValueError, match="must be 'iex'"):
+        AL.feed_setting({AL.FEED_VAR: "consolidated"}, reg=lambda n: None)
+    with pytest.raises(ValueError, match="unknown Alpaca feed"):
+        AL.Client((KEY, SECRET), "otc")
+    assert AL.returns_file("iex") != AL.returns_file("sip") and AL.result_file("iex") != AL.result_file("sip")
+
+
 # ---- requests ------------------------------------------------------------------------------------
 
 def test_bars_batches_symbols_follows_pages_and_maps_share_classes():
@@ -74,7 +88,7 @@ def test_bars_batches_symbols_follows_pages_and_maps_share_classes():
         Resp(payload={"bars": {"BRK.B": [bar("2026-12-02", 21.0, hour=5)]}, "next_page_token": None}),
         Resp(payload={"bars": {"MSFT": [bar("2026-12-01", 30.0)]}, "next_page_token": None}),
     ])
-    c, _ = make_client(s, batch=2)
+    c, _ = make_client(s, feed="sip", batch=2)
     out = c.bars(["MSFT", "BRK-B", "AAPL"], "2026-12-01", "2026-12-02", adjustment="all", asof="2026-12-16")
     p = [x["params"] for x in s.calls]
     assert [x["symbols"] for x in p] == ["AAPL,BRK.B", "AAPL,BRK.B", "MSFT"]
@@ -86,6 +100,14 @@ def test_bars_batches_symbols_follows_pages_and_maps_share_classes():
     brk = out[out["symbol"] == "BRK-B"]
     assert list(brk["date"].dt.strftime("%Y-%m-%d")) == ["2026-12-01", "2026-12-02"] and list(brk["close"]) == [20.0, 21.0]
     assert c.calls == 3
+
+
+def test_every_request_names_the_clients_feed():
+    s = Session([Resp(payload={"bars": {}}), Resp(payload={"bars": {}})])
+    c, _ = make_client(s)                                                # iex, the default for paper-only accounts
+    c.bars(["SPY"], "2026-12-01", "2026-12-02", adjustment="raw")
+    c.bars(["SPY"], "2026-12-01", "2026-12-02", adjustment="all")
+    assert [x["params"]["feed"] for x in s.calls] == ["iex", "iex"] and repr(c) == "alpaca.Client(feed='iex', calls=2)"
 
 
 def test_end_is_never_inside_the_last_15_minutes():
@@ -105,7 +127,7 @@ def test_rate_limit_spaces_calls():
         sleeps.append(x)
         t[0] += x
     s = Session([Resp(payload={"bars": {}}) for _ in range(3)])
-    c = AL.Client((KEY, SECRET), session=s, sleep=sleep, clock=lambda: t[0], now=lambda: NOW)
+    c = AL.Client((KEY, SECRET), "iex", session=s, sleep=sleep, clock=lambda: t[0], now=lambda: NOW)
     for _ in range(3):
         c.get({"symbols": "SPY"})
     assert sleeps == pytest.approx([AL.MIN_INTERVAL, AL.MIN_INTERVAL])
@@ -197,45 +219,66 @@ def test_plan_downloads_restarts_ten_days_back_and_backfills_joiners():
 
 # ---- the refresh step ----------------------------------------------------------------------------
 
-def passed_result(b1=True):
-    return {"rule_id": AL.RULE_ID, "passed": True, "run_utc": "2026-12-17T12:00:00+00:00",
+def passed_result(feed="iex", b1=True):
+    return {"rule_id": OV.RULE_IDS[feed], "feed": feed, "passed": True, "run_utc": "2026-12-17T12:00:00+00:00",
             "conditions": {"P1": {"pass": True}}, "b1": {"pass": b1}}
+
+
+def write_result(folder, result, feed="iex"):
+    (folder / AL.result_file(feed)).write_text(json.dumps(result))
+
+
+KEYS_ENV = {AL.KEY_ID: KEY, AL.KEY_SECRET: SECRET}
 
 
 def test_refresh_without_keys_downloads_nothing_and_says_why(tmp_path):
     e = AL.refresh(tmp_path, ["SPY"], {"SPY"}, env={}, reg=lambda n: None, session=Session([]), log=lambda m: None)
-    assert e["status"] == "skipped" and "keys are not set" in e["reason"]
+    assert e["status"] == "skipped" and e["reason"] == AL.NO_KEYS and e["feed"] == "iex"
     log = json.loads((tmp_path / AL.LOG_FILE).read_text(encoding="utf-8"))["alpaca_bars"]
-    assert log["keys"] == {AL.KEY_ID: "not set", AL.KEY_SECRET: "not set"}
+    assert log["keys"] == {AL.KEY_ID: "not set", AL.KEY_SECRET: "not set"} and log["feed_source"] == "default"
 
 
 def test_refresh_waits_for_a_passed_overlap_test(tmp_path):
-    env = {AL.KEY_ID: KEY, AL.KEY_SECRET: SECRET}
+    env = KEYS_ENV
     e = AL.refresh(tmp_path, ["SPY"], {"SPY"}, env=env, reg=lambda n: None, session=Session([]), log=lambda m: None)
-    assert e["status"] == "skipped" and "has not run yet" in e["reason"]
-    (tmp_path / AL.RESULT_FILE).write_text(json.dumps({"rule_id": AL.RULE_ID, "passed": False,
-                                                       "conditions": {"P1": {"pass": True}, "P2": {"pass": False}}}))
+    assert e["status"] == "skipped" and "has not run yet for the IEX feed" in e["reason"]
+    write_result(tmp_path, {"rule_id": OV.RULE_IDS["iex"], "feed": "iex", "passed": False,
+                            "conditions": {"P1": {"pass": True}, "P6": {"pass": False}}})
     e = AL.refresh(tmp_path, ["SPY"], {"SPY"}, env=env, reg=lambda n: None, session=Session([]), log=lambda m: None)
-    assert "overlap test failed (P2)" in e["reason"]
-    (tmp_path / AL.RESULT_FILE).write_text(json.dumps({**passed_result(), "rule_id": "some-other-rule"}))
+    assert "overlap test failed for the IEX feed (P6)" in e["reason"]
+    write_result(tmp_path, {**passed_result(), "rule_id": "alpaca-overlap-v1"})
     e = AL.refresh(tmp_path, ["SPY"], {"SPY"}, env=env, reg=lambda n: None, session=Session([]), log=lambda m: None)
-    assert "not 'alpaca-overlap-v1'" in e["reason"]
+    assert "not 'alpaca-overlap-iex-v1'" in e["reason"]
     assert KEY not in (tmp_path / AL.LOG_FILE).read_text(encoding="utf-8")
 
 
+def test_refresh_never_uses_another_feeds_result_or_a_bad_setting(tmp_path):
+    write_result(tmp_path, passed_result("iex"))                         # IEX passed ...
+    env = {**KEYS_ENV, AL.FEED_VAR: "sip"}                               # ... but the setting says SIP
+    e = AL.refresh(tmp_path, ["SPY"], {"SPY"}, env=env, reg=lambda n: None, session=Session([]), log=lambda m: None)
+    assert e["status"] == "skipped" and e["feed"] == "sip" and "has not run yet for the SIP feed" in e["reason"]
+    (tmp_path / AL.result_file("sip")).write_text(json.dumps(passed_result("iex")))   # an IEX result under the SIP name
+    e = AL.refresh(tmp_path, ["SPY"], {"SPY"}, env=env, reg=lambda n: None, session=Session([]), log=lambda m: None)
+    assert e["status"] == "skipped" and "for the 'iex' feed, not 'sip'" in e["reason"]
+    e = AL.refresh(tmp_path, ["SPY"], {"SPY"}, env={**KEYS_ENV, AL.FEED_VAR: "best"}, reg=lambda n: None,
+                   session=Session([]), log=lambda m: None)                # Session([]) fails on any request
+    assert e["status"] == "skipped" and e["feed"] is None and "'best'" in e["reason"]
+
+
 def test_refresh_downloads_after_the_test_passed(tmp_path):
-    (tmp_path / AL.RESULT_FILE).write_text(json.dumps(passed_result()))
+    write_result(tmp_path, passed_result())
     days = ["2026-11-12", "2026-11-13", "2026-11-16", "2026-11-17", "2026-11-18", "2026-11-19"]
     s = Session([Resp(payload={"bars": {"AAPL": [bar(d, 100.0 + i) for i, d in enumerate(days)],
                                         "SPY": [bar(d, 600.0 + i) for i, d in enumerate(days)]}})])
-    env = {AL.KEY_ID: KEY, AL.KEY_SECRET: SECRET}
     now = datetime(2026, 11, 20, 22, 0, tzinfo=timezone.utc)              # 17:00 New York: 11-19 is the last final day
-    e = AL.refresh(tmp_path, ["SPY", "AAPL"], {"SPY", "AAPL"}, env=env, reg=lambda n: None, session=s, now=now,
+    e = AL.refresh(tmp_path, ["SPY", "AAPL"], {"SPY", "AAPL"}, env=KEYS_ENV, reg=lambda n: None, session=s, now=now,
                    log=lambda m: None)
     assert e["status"] == "updated" and e["last_session"] == "2026-11-19" and e["spy_end"] == "2026-11-19"
+    assert e["feed"] == "iex" and s.calls[0]["params"]["feed"] == "iex"
     assert s.calls[0]["params"]["start"] == "2026-11-12T00:00:00Z"
-    store = AL.load_returns(tmp_path)
+    store = AL.load_returns(tmp_path, "iex")
     assert store.index.min() == pd.Timestamp("2026-11-13") and store.loc["2026-11-13", "AAPL"] == pytest.approx(0.01)
+    assert AL.load_returns(tmp_path, "sip").empty                         # nothing lands in the other feed's store
     text = (tmp_path / AL.LOG_FILE).read_text(encoding="utf-8")
     assert KEY not in text and SECRET not in text and json.loads(text)["alpaca_bars"]["last_success_utc"]
 
@@ -253,8 +296,9 @@ def splice_inputs():
 
 def test_splice_keeps_yahoo_through_the_cache_date_and_continues_with_alpaca():
     stocks, etfs, alp = splice_inputs()
-    s, e, info = AL.splice(stocks, etfs, alp, passed_result(b1=True))
+    s, e, info = AL.splice(stocks, etfs, alp, passed_result(b1=True), "iex")
     assert info["switched"] and info["joiners"] == ["SN"] and info["joiner_start"] == "2016-01-04"
+    assert info["feed"] == "iex" and "Alpaca IEX feed after 2026-11-12" in info["reason"]
     assert (s.loc[stocks.index, "AAA"] == 0.01).all()                      # never replaced
     assert s.loc[:"2026-11-12", "AAA"].dropna().eq(0.01).all()
     assert (s.loc["2026-11-13":, "AAA"] == 0.5).all()
@@ -265,14 +309,16 @@ def test_splice_keeps_yahoo_through_the_cache_date_and_continues_with_alpaca():
 
 def test_splice_without_b1_starts_joiners_in_the_tested_window():
     stocks, etfs, alp = splice_inputs()
-    s, _, info = AL.splice(stocks, etfs, alp, passed_result(b1=False))
+    s, _, info = AL.splice(stocks, etfs, alp, passed_result(b1=False), "iex")
     assert s["SN"].first_valid_index() == pd.Timestamp("2026-01-02") and info["joiner_start"] == "2026-01-02"
 
 
-def test_no_splice_without_a_passed_result():
+def test_no_splice_without_a_passed_result_of_the_same_feed():
     stocks, etfs, alp = splice_inputs()
-    s, e, info = AL.splice(stocks, etfs, alp, None)
-    assert not info["switched"] and "has not run yet" in info["reason"]
+    s, e, info = AL.splice(stocks, etfs, alp, None, "iex")
+    assert not info["switched"] and "has not run yet for the IEX feed" in info["reason"]
     assert s is stocks and e is etfs
-    s, e, info = AL.splice(stocks, etfs, pd.DataFrame(), passed_result())
+    s, e, info = AL.splice(stocks, etfs, pd.DataFrame(), passed_result(), "iex")
     assert not info["switched"] and "nothing has been downloaded" in info["reason"]
+    s, e, info = AL.splice(stocks, etfs, alp, passed_result("sip"), "iex")
+    assert not info["switched"] and s is stocks and "for the 'sip' feed, not 'iex'" in info["reason"]
