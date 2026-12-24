@@ -85,8 +85,10 @@ Alpaca's free market data continues them from 2026-11-13, but only after the ove
 `data/raw/local/alpaca`). The feed follows the account: a paper-only account is entitled to the IEX
 feed only (one exchange's trades, so the close is the last IEX trade, not the official close; the
 default), a full account to the consolidated SIP feed. Each feed has its own thresholds, result and
-stored data, and the feed never changes by itself. Without the keys, or before the test has passed,
-the refresh still runs: these series stay at their last date, and the manifest, the dashboard and
+stored data, and the feed never changes by itself. The IEX test passed on 2026-12-24
+([docs/alpaca_overlap_result_iex.md](docs/alpaca_overlap_result_iex.md)), so the refresh now continues
+these series with Alpaca's IEX feed. Without the keys, or under a feed whose test has not passed, the
+refresh still runs: these series stay at their last date, and the manifest, the dashboard and
 `logs/refresh.log` say why.
 
 OIL is the EIA Cushing spot price, the same series as OIL_EIA. The Yahoo front-month futures series it
