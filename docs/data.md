@@ -49,8 +49,13 @@ regular NYSE holidays (`hfd.sources.nyse_days`; unscheduled closures are not kno
 | Data | Source | Span | Used for |
 |---|---|---|---|
 | CRSP daily and monthly stock file, S&P 500 ever-members, point-in-time membership, delisting returns | WRDS (via the statarb project's build) | 1962-01 .. 2024-12 | E1-E5 (licensed) |
-| SPY, IWF, IWD (log returns of the adjusted close) | Yahoo (contagion-lab cache), copied to `data/raw/local/yahoo_frozen`; then Alpaca | 1999/2000 .. 2026-11-12, then Alpaca | MKT_SPY, GROWTH |
-| S&P 500 current/recent members' daily total returns | Yahoo (statarb free panel), copied to `data/raw/local/yahoo_frozen`; then Alpaca | 1995 .. 2026-11-12, then Alpaca | SEMIS, AI_INFRA, POWER, GICS sector factors, C1, local 20-stock sample |
+| SPY, IWF, IWD (stored as log returns of the adjusted close; the build converts them to simple returns, exp(r) - 1) | Yahoo (contagion-lab cache), copied to `data/raw/local/yahoo_frozen`; then Alpaca | 1999/2000 .. 2026-11-12, then Alpaca | MKT_SPY, GROWTH, and SPY in every basket and sector factor |
+| S&P 500 current/recent members' daily total returns (simple; two unadjusted spin-off days replaced, [spinoff_days.md](spinoff_days.md)) | Yahoo (statarb free panel), copied to `data/raw/local/yahoo_frozen`; then Alpaca | 1995 .. 2026-11-12, then Alpaca | SEMIS, AI_INFRA, POWER, GICS sector factors, C1, local 20-stock sample |
+
+Every local factor is a daily simple return: MKT_SPY = SPY - RF, GROWTH = IWF - IWD, and each basket
+or GICS sector factor = the equal-weighted mean of its members' returns (on days with at least three
+of them) - SPY (`hfd.build.local_factors`). Until the correction of 2026-12-24, SPY, IWF and IWD
+entered as log returns, so the factors mixed log and simple returns (see "Research vintage" below).
 
 Yahoo's robots.txt disallows scripts, so the Yahoo series end on 2026-11-12 (the copy in
 `data/raw/local/yahoo_frozen` keeps the build independent of later changes in the other projects;
@@ -90,6 +95,21 @@ The published results (E1-E5, C1) were computed on the build of 2026-11-28, made
 projects had cached (French data to 2026-09-30, the Fed curve and FRED to 2026-11-10/12). That build is
 kept unchanged in `data/vintages/research-2026-11-28` (local; `VINTAGE.txt` lists its SHA-256 hashes);
 a refresh never touches it. Set `HFD_PROCESSED` to that folder to rerun the experiments on it.
+
+**Correction, 2026-12-24.** That vintage's MKT_SPY, GROWTH, SEMIS, AI_INFRA, POWER and GICS sector
+factors mixed log and simple returns (above), and its stock panel had two unadjusted spin-off days
+(APTV 2026-04-01, SKYD 2026-10-14). `scripts/correct_vintage.py` writes a corrected copy,
+`data/vintages/research-2026-11-28-corrected-2026-12-24` (local): it first rebuilds the old factors from
+the frozen inputs and stops unless they match the vintage exactly, then rebuilds them with simple returns
+and the two replaced days, and copies every other file unchanged. Against the original vintage, since
+1999: MKT_SPY's mean rises by 7.3e-5 a day (about 1.85 points a year; largest change on a day 0.96
+points, 2008-10-13), GROWTH's by 1.5e-5 (0.39 points a year; largest 0.42 points, 2001-01-03), and the
+means of SEMIS, AI_INFRA, POWER and the sector factors fall by 7.3e-5 a day (largest change from the
+return definition 0.96 points, 2008-10-13). The two replaced panel days also move their sector factors
+on those days (Consumer Discretionary on 2026-04-01, Communication Services on 2026-10-14); no other
+panel value changes. C1 was rerun on the corrected copy (`reports/C1_ai_factor_case.md`, "Correction, 2026-12-24");
+E1-E5 do not use these series. The original vintage stays as it was, so the published runs can still be
+reproduced.
 
 What the first refresh (2026-12-14) changed against the vintage, on common dates:
 

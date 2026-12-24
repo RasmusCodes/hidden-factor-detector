@@ -43,6 +43,14 @@ P6 by factor (Alpaca-built vs Yahoo-built, large-distribution days removed from 
 | G:Energy | 0.99987 |
 | AI_INFRA | 0.99991 |
 
+**Recheck, 2026-12-24 (after this result).** The build's sector and basket factors were corrected to
+subtract SPY's simple return instead of its log return (`reports/REPORT.md`, "Corrections"). A
+recheck first reproduced the table above exactly from the stored bars, then recomputed it with the
+corrected definition, also with the two replaced spin-off days (`docs/spinoff_days.md`; both are
+large-distribution days, removed from P6 either way): every correlation moved by at most 0.000002,
+the lowest is still G:Industrials (0.998049), and P6 still holds. This is a check, not a new test;
+the result above stands as run.
+
 ## Per-name tests
 
 502 stocks tested. Across them:

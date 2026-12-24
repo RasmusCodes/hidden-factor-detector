@@ -44,6 +44,11 @@ correlations between the two spaces. A component with R^2 >= 0.5 is labelled *id
 | AI_INFRA | 16 named data-centre hardware / network / storage / facility stocks, EW minus SPY | 1999 | return |
 | POWER | 10 named merchant-power and grid-equipment stocks, EW minus SPY | 1999 | return |
 
+MKT_SPY, GROWTH and the baskets are daily simple returns, like the stock returns they explain.
+Correction, 2026-12-24: until then SPY, IWF and IWD entered them as log returns, which gave the
+baskets and sector factors a spurious drift of about +1.85 points a year and MKT_SPY one of about
+-1.85 (`reports/REPORT.md`, "Corrections").
+
 Macro series are converted to return units with a duration, so every beta reads the same way
 (return of the asset per unit return of the factor), shocks can be compounded over an episode, and
 the factors can sit in one regression. The theme baskets (SEMIS, AI_INFRA, POWER) use today's S&P

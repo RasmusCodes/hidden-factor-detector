@@ -55,6 +55,38 @@ AI basket's correlation with them rose from 0.1-0.4 before 2021 to 0.5-0.65 sinc
 not reach the pre-registered 0.6 in the 2023-26 window. A 20-stock portfolio over nine sectors had
 a power-theme beta of 0.27 (t = 17). [C1](C1_ai_factor_case.md)
 
+## Corrections
+
+**2026-12-24.** Two errors in the local present-day data were found after publication and fixed.
+They touch C1 and the local factor library only: H1-H4 and E1-E5 use CRSP and the French library.
+
+1. **Log and simple returns mixed.** MKT_SPY was SPY's log return minus the risk-free rate, GROWTH
+   the difference of IWF's and IWD's log returns, and the SEMIS, AI_INFRA and POWER baskets and the 11
+   GICS sector factors the mean of their members' simple returns minus SPY's log return. All of them
+   now use simple returns (`hfd.build.local_factors`, tested in `tests/test_local_factors.py`).
+2. **Unadjusted spin-off days in the Yahoo stock panel.** APTV on 2026-04-01 and SKYD on 2026-10-14
+   now carry Alpaca's adjusted returns, found by a rule written down before the comparison
+   ([spinoff_days.md](../docs/spinoff_days.md), tested in `tests/test_spinoffs.py`).
+
+The research vintage is kept as it was; C1 was rerun on a corrected copy
+(`research-2026-11-28-corrected-2026-12-24`, made by `scripts/correct_vintage.py`). Every changed
+number, old -> new:
+
+- **C1** ([details](C1_ai_factor_case.md#correction-2026-12-24)): corr(AI_INFRA, RPC3) -0.03 -> -0.02;
+  corr(POWER, RPC2 / RPC3) -0.52 / -0.51 -> -0.53 / -0.50; the mid-2021 to 2022 timeline range
+  0.42-0.51 -> 0.43-0.51; the sample portfolio's R^2 0.91 (a rounding slip: the run gave 0.905) ->
+  0.90, market beta 0.93 -> 0.92, POWER t 17.5 -> 17.4, AI_INFRA t 4.9 -> 4.99, RPC2 exposure in
+  Utilities -0.029 -> -0.030 and in IT -0.018 -> -0.019; RPC2's 30 largest loadings hold IRM instead
+  of L. The verdict is unchanged (not supported).
+- **Public-proxy tests** (bar 0.71; [public_proxies.md](../docs/public_proxies.md)): SEMIS_EQ 0.6544 ->
+  0.6540, HARDW_EQ 0.7013 -> 0.7012, TECHHW_EQ 0.7041 -> 0.7036, UTIL_EQ 0.1544 -> 0.1544, POWERHW_EQ
+  0.5235 -> 0.5233, GROWTH_BM 0.8227 -> 0.8228, minus HML 0.7985 -> 0.7986. No verdict changes.
+- Unchanged at the precision shown on this page: the C1 scorecard row (0.557, placebo 0.29) and the
+  case-study paragraph (0.1-0.4 before 2021, 0.5-0.65 since mid-2024, POWER beta 0.27, t = 17).
+- The Alpaca overlap test's P6 (sector and basket factors, Alpaca against Yahoo) still holds under the
+  corrected construction: lowest correlation 0.998049 (was 0.998051), bar 0.995
+  ([result](../docs/alpaca_overlap_result_iex.md)).
+
 ## Not done / limitations
 
 - Stock-level work ends 2024-12 (no CRSP after that); the S&P 500 only (large caps).

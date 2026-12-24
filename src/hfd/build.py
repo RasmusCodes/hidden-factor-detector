@@ -16,8 +16,14 @@ manifest names the feed of the data spliced in. OIL is the EIA Cushing spot pric
 futures series it used to be was retired on 2026-12-16 (EIA stopped publishing futures prices after
 2024-04-05).
 
+All local factors (MKT_SPY, GROWTH, SEMIS, AI_INFRA, POWER, the GICS sector factors) are built from
+simple returns: SPY / IWF / IWD are stored as log returns and converted first (local_factors; the build
+mixed log and simple returns until the correction of 2026-12-24). Spin-off days that Yahoo left
+unadjusted are replaced before anything is built (hfd.spinoffs, docs/spinoff_days.md).
+
 The published research results were computed on the frozen vintage data/vintages/research-2026-11-28
-(the same sources as cached by other projects on 2026-11-28; see docs/data.md).
+(the same sources as cached by other projects on 2026-11-28; see docs/data.md), and since the
+correction of 2026-12-24 on its corrected copy research-2026-11-28-corrected-2026-12-24.
 """
 from __future__ import annotations
 
@@ -31,7 +37,7 @@ import pandas as pd
 
 from . import alpaca as AL
 from . import factors as fl
-from . import frozen, membership
+from . import frozen, membership, spinoffs
 from . import sources as S
 from .paths import ALPACA_DIR, FROZEN_DIR, LOCAL_SAMPLES, PUBLIC_RAW, SAMPLES, SRC
 
@@ -81,6 +87,45 @@ def _max_gap(idx) -> int:
 def _write_csv(df: pd.DataFrame, path: Path, **kw) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     df.to_csv(path, lineterminator="\n", **kw)
+
+
+def etf_simple(etf: pd.DataFrame) -> pd.DataFrame:
+    """SPY / IWF / IWD as simple returns. The frozen ETF frame holds log returns of Yahoo's adjusted
+    closes (contagion-lab's convention, which the Alpaca splice keeps); every factor is built from
+    simple returns, like the stock panel. Before the correction of 2026-12-24 the build subtracted
+    SPY's log return from simple stock returns (docs/data.md)."""
+    return np.expm1(etf)
+
+
+def group_factor(tr: pd.DataFrame, names, spy: pd.Series, min_names: int = 3) -> tuple[pd.Series, list[str]]:
+    """Equal-weighted mean simple return of `names` on the days at least `min_names` of them have a
+    return, minus SPY's simple return; and the names used."""
+    cols = [x for x in names if x in tr.columns]
+    b = tr[cols].mean(axis=1, skipna=True).where(tr[cols].notna().sum(axis=1) >= min_names)
+    return b - spy, cols
+
+
+def local_factors(etf: pd.DataFrame, tr: pd.DataFrame | None, gics: pd.DataFrame | None, cal: pd.DatetimeIndex,
+                  rf: pd.Series) -> tuple[pd.DataFrame, pd.DataFrame | None, dict]:
+    """The factors built from the local prices, all from simple returns: MKT_SPY (SPY minus the
+    risk-free rate) and GROWTH (IWF minus IWD) on `cal`; with the stock panel and GICS labels also the
+    SEMIS, AI_INFRA and POWER baskets (on `cal`) and the GICS sector factors (from 1999-01-04, each
+    sector's current members). Returns (factors on cal, sector factors or None, basket names used)."""
+    s = etf_simple(etf)
+    spy = s["SPY"]
+    out = pd.DataFrame(index=cal)
+    out["MKT_SPY"] = spy.reindex(cal) - rf.reindex(cal)
+    out["GROWTH"] = (s["IWF"] - s["IWD"]).reindex(cal)
+    if tr is None or gics is None:
+        return out, None, {}
+    used = {}
+    semis_names = gics.index[gics["gics_sub_industry"].isin(fl.SEMIS_GICS)].tolist()
+    for key, names in (("SEMIS", semis_names), ("AI_INFRA", fl.AI_INFRA_NAMES), ("POWER", fl.POWER_NAMES)):
+        f, used[key] = group_factor(tr, names, spy)
+        out[key] = f.reindex(cal)
+    cur = gics[gics["gics_sector"].notna()]
+    sect = {f"G:{s_}": group_factor(tr, list(members), spy)[0] for s_, members in cur.groupby("gics_sector").groups.items()}
+    return out, pd.DataFrame(sect).loc["1999-01-04":], used
 
 
 def local_universe(members, pending=()) -> list[str]:
@@ -211,6 +256,9 @@ def build(out: Path, raw: Path = PUBLIC_RAW, samples: Path | None = SAMPLES,
             feed, feed_src = AL.feed_setting()
         except ValueError as exc:
             feed, feed_src, sp = None, None, {"switched": False, "reason": f"not refreshed: {exc}", "feed": None}
+        # spin-off days Yahoo left unadjusted (docs/spinoff_days.md): Alpaca's value from the local file,
+        # else missing
+        tr, man["spinoff_days"] = spinoffs.apply(tr, spinoffs.load_values(alpaca_dir, feed))
         if feed is not None:
             tr, etf, sp = AL.splice(tr, etf, AL.load_returns(alpaca_dir, feed), AL.load_result(alpaca_dir, feed), feed)
             if not sp["switched"] and alog.get("status") == "skipped" and alog.get("reason") == AL.NO_KEYS:
@@ -302,9 +350,11 @@ def build(out: Path, raw: Path = PUBLIC_RAW, samples: Path | None = SAMPLES,
     man["zero_filled_days"]["OIL_EIA"] = n
     lib["OIL_EIA"] = oil
     lib["OIL"] = oil                      # the futures series OIL used to be is retired (OIL_RETIRED)
+    loc = sect = None
     if etf is not None:
-        lib["MKT_SPY"] = etf["SPY"].reindex(cal) - rf
-        lib["GROWTH"] = (etf["IWF"] - etf["IWD"]).reindex(cal)
+        loc, sect, used = local_factors(etf, tr, gics, cal, rf)
+        lib["MKT_SPY"] = loc["MKT_SPY"]
+        lib["GROWTH"] = loc["GROWTH"]
     if "T10YIE" in fred:
         d, n = S.on_calendar_changes(fred["T10YIE"].dropna().diff().iloc[1:], cal)
         man["zero_filled_days"]["INFLATION"] = n
@@ -313,19 +363,10 @@ def build(out: Path, raw: Path = PUBLIC_RAW, samples: Path | None = SAMPLES,
         d, n = S.on_calendar_changes(fred["BAA10Y"].dropna().diff().iloc[1:], cal)
         man["zero_filled_days"]["CREDIT"] = n
         lib["CREDIT"] = -7.0 * d / 100.0
-    if tr is not None and gics is not None:
-        spy = etf["SPY"]
-
-        def basket(names):
-            names = [x for x in names if x in tr.columns]
-            b = tr[names].mean(axis=1, skipna=True)
-            return b.where(tr[names].notna().sum(axis=1) >= 3), names
-
-        semis_names = gics.index[gics["gics_sub_industry"].isin(fl.SEMIS_GICS)].tolist()
-        for key, names in (("SEMIS", semis_names), ("AI_INFRA", fl.AI_INFRA_NAMES), ("POWER", fl.POWER_NAMES)):
-            b, used = basket(names)
-            lib[key] = (b - spy).reindex(cal)
-            man["outputs"][f"basket_{key}"] = used
+    if sect is not None:
+        for key in ("SEMIS", "AI_INFRA", "POWER"):
+            lib[key] = loc[key]
+            man["outputs"][f"basket_{key}"] = used[key]
     lib = lib.loc["1926-07-01":]
     lib["RF"] = rf.loc["1926-07-01":]
     lib.index.name = None
@@ -343,14 +384,9 @@ def build(out: Path, raw: Path = PUBLIC_RAW, samples: Path | None = SAMPLES,
     # ---- market, industries, local panels -----------------------------------------------------------
     pd.DataFrame({"MKT_TOTAL": mkt_total, "RF": rf_fr}).to_parquet(out / "market_daily.parquet")
     i49.to_parquet(out / "industries49_daily.parquet")
-    if tr is not None and gics is not None:
+    if sect is not None:
         cur = gics[gics["gics_sector"].notna()]
-        sect = {}
-        for s_, members in cur.groupby("gics_sector").groups.items():
-            cols = [m for m in members if m in tr.columns]
-            b = tr[cols].mean(axis=1, skipna=True).where(tr[cols].notna().sum(axis=1) >= 3)
-            sect[f"G:{s_}"] = b - etf["SPY"]
-        pd.DataFrame(sect).loc["1999-01-04":].to_parquet(out / "gics_sectors_daily.parquet")
+        sect.to_parquet(out / "gics_sectors_daily.parquet")
         keep = [c for c in cur.index if c in tr.columns]
         panel = tr.loc["2014-01-01":, keep]
         panel.to_parquet(out / "sp500_free_daily.parquet")
@@ -419,5 +455,5 @@ def series_end_summary(man: dict) -> list[dict]:
     return rows
 
 
-__all__ = ["build", "zero_coupon_return", "series_end_summary", "local_universe", "load_membership", "GROUPS",
-           "LOCAL_SAMPLE_NAMES", "OIL_RETIRED"]
+__all__ = ["build", "zero_coupon_return", "series_end_summary", "local_universe", "load_membership", "etf_simple",
+           "group_factor", "local_factors", "GROUPS", "LOCAL_SAMPLE_NAMES", "OIL_RETIRED"]

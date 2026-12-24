@@ -30,7 +30,7 @@ python -m venv .venv
 .venv\Scripts\activate            # Windows; source .venv/bin/activate elsewhere
 pip install -r requirements.txt
 pip install --no-deps -e .
-python -m pytest                   # 132 tests, about 2 minutes
+python -m pytest                   # 146 tests, about 2 minutes
 python -u scripts/refresh_data.py  # download the public data and build the factor library
 streamlit run app/dashboard.py --server.port 8897
 ```
@@ -142,7 +142,11 @@ off; log in `logs/refresh.log`). The task never commits, pushes or publishes.
 
 The published results were computed on a frozen copy of the 2026-11-28 build,
 `data/vintages/research-2026-11-28` (local, like all of `data/`); a refresh never touches it. To
-rerun the experiments on it, set `HFD_PROCESSED` to that folder first.
+rerun the experiments on it, set `HFD_PROCESSED` to that folder first. Two errors in its local factors
+and stock panel were corrected on 2026-12-24 (log and simple returns mixed; two unadjusted spin-off
+days): C1 now uses the corrected copy `data/vintages/research-2026-11-28-corrected-2026-12-24`, which
+`python -u scripts/correct_vintage.py` makes from the same inputs ("Corrections" in
+[reports/REPORT.md](reports/REPORT.md)).
 
 Dashboard tabs: portfolio summary; factor exposures with Newey-West errors and variance
 decomposition; statistical factors (factor-count criteria, scree plot with the Marchenko-Pastur edge
@@ -165,6 +169,9 @@ python scripts/run_e3_drawdowns.py --stage ar_ind    # E3
 python scripts/run_e3_drawdowns.py --stage ar_crsp
 python scripts/run_e3_drawdowns.py --stage eval
 python scripts/run_e4_construction.py                # E4 stocks (+ --universe ind, --cov-days 504, --k 3, --k 10)
+python -u scripts/find_spinoff_days.py               # Alpaca keys: the values of the replaced spin-off days (local)
+python -u scripts/correct_vintage.py                 # the corrected copy C1 uses (correction of 2026-12-24)
+set HFD_PROCESSED=data\vintages\research-2026-11-28-corrected-2026-12-24
 python scripts/run_c1_case.py                        # case study C1
 python scripts/analyze.py                            # pre-registered statistics -> results/tables, key_numbers.json
 python scripts/make_figures.py                       # reports/figures
@@ -190,11 +197,11 @@ scripts/build_data.py` rebuilds `data/processed` from the downloaded files witho
 src/hfd/      engine (linalg, pca, nfactors, rotation, subspace, robust, fa, bayes_fa, dfm,
               regression, stats) and portfolio layer (io, factors, exposures, dynamics, qp,
               construction, backtest, shocks, research, paths); data layer (sources, membership,
-              frozen, alpaca, overlap, build)
+              frozen, alpaca, overlap, spinoffs, build)
 app/          Streamlit dashboard and Plotly chart builders
 web/          static web terminal (JavaScript engine port, SVG charts, public-data bundle, parity test)
 scripts/      data refresh and build, proxy test, experiments, analysis, figures, web export
-tests/        132 tests (engine checked against numpy / scipy / scikit-learn / statsmodels; parsers and
+tests/        146 tests (engine checked against numpy / scipy / scikit-learn / statsmodels; parsers and
               downloads tested offline with mocked responses, no keys needed)
 reports/      pre-registration, experiment reports, figures
 samples/      public sample data (Ken French industries)

@@ -75,6 +75,9 @@ made after a trial run, the trial measured run time, not results.
 - Sector factors: equal-weighted returns of the window universe's members of each GICS sector
   minus SPY, as pre-registered. They contain the stocks being analysed (see the pitfall in
   `economic_interpretation.md`); with 20-80 names per sector the effect on correlations is small.
+- All returns are simple returns, SPY's included. Correction, 2026-12-24: the published run
+  subtracted SPY's log return (the local factor library's definition at the time); C1 was rerun with
+  simple returns, and the changed numbers are listed in `reports/C1_ai_factor_case.md`.
 - Exploratory timeline: rolling 252-day windows every 63 days with the GICS sector factors of all
   current members (`gics_sectors_daily.parquet`).
 

@@ -120,7 +120,10 @@ def factor_groups(sec: pd.DataFrame, names) -> dict[str, list[str]]:
 
 def group_factor(R: pd.DataFrame, members, spy: pd.Series) -> pd.Series:
     """Equal-weighted mean of the members' simple returns (on days with at least MIN_FACTOR_NAMES of
-    them) minus SPY's log return: the build's definition of a basket or GICS sector factor."""
+    them) minus SPY's log return: the build's definition of a basket or GICS sector factor when the
+    overlap test ran. Kept as run; the build has subtracted SPY's simple return since the correction
+    of 2026-12-24 (hfd.build.group_factor), and P6 still holds under that definition
+    (docs/alpaca_overlap_result_iex.md)."""
     cols = [m for m in members if m in R.columns]
     b = R[cols].mean(axis=1, skipna=True).where(R[cols].notna().sum(axis=1) >= MIN_FACTOR_NAMES)
     return b - spy

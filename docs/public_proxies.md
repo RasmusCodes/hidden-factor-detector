@@ -37,20 +37,32 @@ excess return on the market and the monthly change in that growth rate.
 
 ## Results
 
-`scripts/validate_proxies.py` on the refreshed library of 2026-12-10 (daily, from 2016-01-04 to the last
-day both series exist; table in `results/tables/proxy_validation.csv`):
+`scripts/validate_proxies.py` on the library rebuilt on 2026-12-24 with the corrected construction
+(see the correction below; daily, from 2016-01-04 to the last day both series exist; table in
+`results/tables/proxy_validation.csv`):
 
 | Exposure | Local series | Candidate | corr | R² | Days | Verdict |
 |---|---|---|---|---|---|---|
-| Inflation | INFLATION (FRED T10YIE) | INFL_TSY | 1.000 | 1.000 | 2,750 | accepted |
+| Inflation | INFLATION (FRED T10YIE) | INFL_TSY | 1.000 | 1.000 | 2,760 | accepted |
 | Energy | OIL (WTI futures, Yahoo) | OIL_EIA | 0.916 | 0.838 | 2,732 | accepted |
 | Semiconductor demand | SEMIS (GICS basket) | SEMIS_EQ | 0.654 | 0.428 | 2,723 | fails |
 | AI infrastructure | AI_INFRA (named basket) | HARDW_EQ | 0.701 | 0.492 | 2,723 | fails |
-| AI infrastructure | AI_INFRA | TECHHW_EQ | 0.704 | 0.496 | 2,723 | fails (best) |
+| AI infrastructure | AI_INFRA | TECHHW_EQ | 0.704 | 0.495 | 2,723 | fails (best) |
 | Electricity demand | POWER (named basket) | UTIL_EQ | 0.154 | 0.024 | 2,723 | fails |
-| Electricity demand | POWER | POWERHW_EQ | 0.524 | 0.274 | 2,723 | fails (best) |
+| Electricity demand | POWER | POWERHW_EQ | 0.523 | 0.274 | 2,723 | fails (best) |
 | Growth | GROWTH (IWF - IWD) | GROWTH_BM | 0.823 | 0.677 | 2,723 | accepted |
 | Growth | GROWTH | minus HML | 0.799 | 0.638 | 2,723 | passes, lower |
+
+**Correction, 2026-12-24.** The local SEMIS, AI_INFRA and POWER baskets subtracted SPY's log return
+from the mean of their members' simple returns, and GROWTH was the difference of IWF's and IWD's log
+returns; two spin-off days in the stock panel were unadjusted (APTV 2026-04-01, SKYD 2026-10-14). Both
+are fixed (`reports/REPORT.md`, "Corrections"), and the correlations were recomputed on the same inputs.
+Old (the table published with the library of 2026-12-10) -> new: SEMIS_EQ 0.6544 -> 0.6540 (R² 0.4283
+-> 0.4277), HARDW_EQ 0.7013 -> 0.7012 (0.4918 -> 0.4916), TECHHW_EQ 0.7041 -> 0.7036 (0.4957 ->
+0.4950), UTIL_EQ 0.1544 -> 0.1544 (0.0239 -> 0.0238), POWERHW_EQ 0.5235 -> 0.5233 (0.2741 -> 0.2738),
+GROWTH_BM 0.8227 -> 0.8228 (0.6768 -> 0.6770), minus HML 0.7985 -> 0.7986 (0.6377 -> 0.6377). No
+verdict changes, and the accepted set is the same. The Inflation row's 2,750 -> 2,760 days is the data
+refresh to 2026-12-23, not the correction; Energy is carried over unchanged.
 
 What this means for the terminal:
 

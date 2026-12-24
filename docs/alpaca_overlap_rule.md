@@ -175,6 +175,11 @@ conditions hold:
   factors are built as in the build: the equal-weighted mean of the members' simple returns on days
   with at least three of them, minus SPY's log return from the same source; members and GICS labels of
   2026-11-12; large-distribution days removed from both sources.
+  *Note, 2026-12-24 (after the test ran):* the build's factors were corrected to subtract SPY's
+  simple return (`reports/REPORT.md`, "Corrections"). P6 as written above is what the test computed;
+  recomputed with the corrected definition it still holds (lowest correlation 0.998049, against
+  0.998051), see [alpaca_overlap_result_iex.md](alpaca_overlap_result_iex.md). The thresholds are
+  unchanged.
 
 **Joining (IEX):** as above, B1 included and unchanged. A day without an IEX bar is treated like a gap
 in the frozen panel: the previous close is carried over (at most five days) and the next return spans
