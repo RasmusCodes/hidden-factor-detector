@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]                 # hidden-factor-detector/
-SOURCES = Path(os.environ.get("HFD_SOURCES", ROOT.parent))  # RTS-HF/
+SOURCES = Path(os.environ.get("HFD_SOURCES", ROOT.parent))  # the folder that holds this repository
 DATA = ROOT / "data"
 RAW = DATA / "raw"
 PUBLIC_RAW = RAW / "public"
