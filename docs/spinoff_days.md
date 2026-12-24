@@ -35,12 +35,94 @@ changed after the numbers are seen. Rule id: `spinoff-days-v1`.
   |r_Yahoo - r_split| ≤ 0.5%, *open-to-close* when |r_Yahoo - r_oc| ≤ 0.5% (r_oc = the session's
   close / open - 1), otherwise *other*.
 
+## Amendment 1 (2026-12-24, written after the v1 list was seen)
+
+The v1 screen flagged 37 days. Each was checked against the corporate actions Alpaca lists for the
+ticker. On most of them the screen's premise fails: the premise is that a distribution in Alpaca's
+adjustment is one that Yahoo missed.
+
+- **19 days have no spin-off or special dividend listed.** The distribution exists only in Alpaca's
+  adjustment, and Yahoo's return is the right one:
+  - FRT 2020-12-31, FRT 2021-09-21 and XEL 2024-06-14: Alpaca lists the same ordinary dividend twice
+    and applies it twice.
+  - LMT 2021-03-09: a second dividend record, larger than the regular dividend of 2021-02-26. Yahoo has
+    no dividend that day.
+  - WTW 2021-12-30: the adjustment is far larger than the ordinary dividend listed that day.
+  - DOC, 14 quarterly days from 2020-10-01 to 2024-01-02: the dividends of the earlier DOC (Physicians
+    Realty Trust, merged into Healthpeak in March 2024) are applied to Healthpeak's history, which now
+    carries the DOC ticker in both sources.
+- **16 days have a listed spin-off or special dividend that Yahoo did not leave unadjusted.**
+  - 15 are spin-offs that Yahoo encoded as odd-ratio splits. The panel books them by the
+    open-to-close return (statarb's rule).
+  - TDG's special dividend of 2025-09-02: Yahoo booked it correctly, while Alpaca lists it twice and
+    doubles it.
+  - For the spin-offs, Alpaca's adjustment often does not match its own listed share ratio times the
+    new company's closing price. Replacing the open-to-close return by Alpaca's value would only swap
+    one approximation for another. These days are left as they are (see "Open-to-close days" below).
+
+**Amended rule.** A v1 day is replaced only when both of these hold:
+
+- Alpaca lists a spin-off or a special cash dividend for the ticker within three days of the date.
+- Yahoo booked the unadjusted price move: |r_Yahoo - r_split| ≤ 0.5%.
+
+This is the defect this note set out to fix. The rest of v1 is unchanged.
+
+**Check that nothing is missed.** The script also takes every spin-off and special cash dividend that
+Alpaca lists for these names in the window: 94, of which 89 have Alpaca returns. Each is valued from
+its listed terms: the parent's closes, and the new company's close on the ex-date times the share
+ratio. Three were booked by Yahoo as the unadjusted move, with a distribution of 1% or more of the
+previous close:
+
+- APTV 2026-04-01: replaced.
+- SKYD 2026-10-14: replaced.
+- J 2025-05-16, a small second distribution of Amentum shares: not replaced, since its gap to Alpaca's
+  return is below 1%.
+
+## Result
+
+Two days are replaced (`hfd.spinoffs.DAYS`):
+
+| Date | Ticker | Reason |
+|---|---|---|
+| 2026-04-01 | APTV | spin-off of VGNT; Yahoo booked the unadjusted price drop |
+| 2026-10-14 | SKYD | spin-off of SKYD-WS (warrants); Yahoo booked the unadjusted price drop |
+
+The frozen panel also books CTVA 2026-10-01 (spin-off of VYLR) unadjusted. No local series uses CTVA:
+it left the index before 2026-11-12, so the day is not replaced.
+
+## Coverage
+
+- Alpaca's IEX history starts on 2020-07-27 for most names; a few names start earlier, the earliest on
+  2017-11-15. DOW returned no bars for this request (it has bars for the shorter 2026 window of the
+  overlap test), so DOW is not covered. In all, 780,052 name-days were compared.
+- Before mid-2020 the comparison covers almost nothing. Among these names, Alpaca's corporate-actions
+  list holds only two events before mid-2020. So the rule is effectively a 2020-07-27 to 2026-11-12
+  rule.
+- Yahoo's own records list 59 odd-ratio splits among these names from 2016-01-04 to 2026-11-12; these
+  records are the cache that statarb's panel was built from. They are the spin-off days the panel
+  books by the open-to-close return, 28 of them before 2020-07-27. Those are approximations, not
+  unadjusted drops.
+- In the covered period, every listed spin-off before 2026 is either one of those days, booked as a
+  dividend, or J's small distribution above. Unadjusted spin-off days before mid-2020 are therefore
+  unlikely, but the data at hand cannot rule them out.
+- 1,465 days with a gap of 1% or more but no distribution of 1% are not replaced. They are IEX closes
+  far from the official close, or data errors, not corporate actions.
+
+## Open-to-close days (not changed)
+
+statarb books a spin-off that Yahoo encoded as an odd-ratio split by the session's open-to-close
+return. On the 26 such days since mid-2020 that can be valued from Alpaca's listed terms, the
+open-to-close return is typically about a percentage point away from that value. Yahoo's own
+split-adjusted return is closer. These days are a different approximation, not an unadjusted drop,
+so this rule leaves them unchanged.
+
 ## What is committed, and what stays local
 
 The repository holds the date, ticker and reason of each replaced day (`hfd.spinoffs.DAYS` and the table
-below). Alpaca's values stay in `data/raw/local/alpaca` and are never committed, like all Alpaca data.
+above). Alpaca's values stay in `data/raw/local/alpaca` and are never committed, like all Alpaca data.
 The build replaces each listed day from that local file. Without the file, the day's return is set to
 missing: the unadjusted value is never used again.
 
-`scripts/find_spinoff_days.py` downloads the bars, applies the rule, asks the corporate-actions
-endpoint for the reasons, writes the local values and prints the list.
+`scripts/find_spinoff_days.py` downloads the bars, applies the v1 screen and Amendment 1, and asks the
+corporate-actions endpoint for every name's actions. It checks each listed event against its terms,
+writes the local values and prints the list.

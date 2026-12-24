@@ -30,7 +30,8 @@ Store (data/raw/local/alpaca, never committed): returns_<feed>.parquet holds dai
 returns from `adjustment=all` bars (splits, dividends and spin-offs), one column per ticker in the
 panel's convention (BRK-B, not BRK.B); overlap_result_<feed>.json the test result; fetch_log.json
 records each refresh with its feed. Each refresh downloads the last 10 NYSE days again and records how
-much they moved.
+much they moved. spinoff_returns_<feed>.parquet holds Alpaca's all-adjusted returns on the frozen
+panel's spin-off days (docs/spinoff_days.md, scripts/find_spinoff_days.py, hfd.spinoffs).
 """
 from __future__ import annotations
 
@@ -50,6 +51,7 @@ from .overlap import FEEDS, RULE_IDS, check_feed
 from .paths import ROOT
 
 BARS_URL = "https://data.alpaca.markets/v2/stocks/bars"
+ACTIONS_URL = "https://data.alpaca.markets/v1/corporate-actions"   # spin-off reasons (docs/spinoff_days.md)
 KEY_ID, KEY_SECRET = "APCA_API_KEY_ID", "APCA_API_SECRET_KEY"
 KEYS_PATH_FILE = ROOT / "alpaca_keys_path.txt"   # git-ignored; one line: the path of a dotenv file with the keys
 FEED_VAR, DEFAULT_FEED = "HFD_ALPACA_FEED", "iex"   # paper-only accounts are entitled to IEX data only
@@ -303,9 +305,12 @@ class Client:
                 self._sleep(self.min_interval - gap)
         self._last_call = self._clock()
 
-    def get(self, params: dict) -> dict:
+    def get(self, params: dict, url: str = BARS_URL) -> dict:
         """One call with rate limiting and retries (HTTP 429, 5xx and network errors). Other HTTP errors
-        raise AlpacaError at once, with any key removed from the message."""
+        raise AlpacaError at once, with any key removed from the message. `url` is the bars endpoint
+        unless given (the corporate-actions endpoint is the only other one used)."""
+        if url not in (BARS_URL, ACTIONS_URL):
+            raise ValueError(f"not an endpoint this module uses: {url}")
         if self._session is None:
             import requests
             self._session = requests.Session()
@@ -315,7 +320,7 @@ class Client:
             self.calls += 1
             wait = min(60.0, 2.0 ** (attempt + 1))
             try:
-                r = self._session.get(BARS_URL, params=params, headers=self._headers(), timeout=60)
+                r = self._session.get(url, params=params, headers=self._headers(), timeout=60)
             except Exception as exc:                  # network errors, timeouts
                 err = scrub(f"{type(exc).__name__}: {exc}", self._keys)[:300]
             else:
@@ -332,14 +337,16 @@ class Client:
                 self._sleep(wait)
         raise AlpacaError(f"gave up after {self.max_retries + 1} attempts: {err}")
 
-    def bars(self, symbols, start, end, adjustment: str = "all", asof=None) -> pd.DataFrame:
+    def bars(self, symbols, start, end, adjustment: str = "all", asof=None, with_open: bool = False) -> pd.DataFrame:
         """Daily closes of `symbols` (panel tickers) for the sessions from `start` to `end`, both
         inclusive, from this client's feed: a long frame with columns symbol (panel ticker), date
-        (session date), close. The request's end is clamped to 16 minutes before now (Basic plan)."""
+        (session date), close, and open if `with_open`. The request's end is clamped to 16 minutes
+        before now (Basic plan)."""
         start, end = pd.Timestamp(start).date(), pd.Timestamp(end).date()
         end_ts = min(datetime(end.year, end.month, end.day, 23, 59, 59, tzinfo=timezone.utc), self._now() - SIP_DELAY)
         syms = sorted(dict.fromkeys(symbols))
-        rows: list[tuple[str, str, float]] = []
+        cols = ["symbol", "t", "close"] + (["open"] if with_open else [])
+        rows: list[tuple] = []
         for i in range(0, len(syms), self.batch):
             base = {"symbols": ",".join(to_alpaca(s) for s in syms[i:i + self.batch]), "timeframe": "1Day",
                     "start": f"{start.isoformat()}T00:00:00Z", "end": _rfc3339(end_ts), "adjustment": adjustment,
@@ -350,14 +357,20 @@ class Client:
             while True:
                 js = self.get(base if token is None else {**base, "page_token": token})
                 for sym, bars in (js.get("bars") or {}).items():
-                    rows.extend((from_alpaca(sym), b["t"], float(b["c"])) for b in bars or ())
+                    if with_open:
+                        rows.extend((from_alpaca(sym), b["t"], float(b["c"]), float(b["o"])) for b in bars or ())
+                    else:
+                        rows.extend((from_alpaca(sym), b["t"], float(b["c"])) for b in bars or ())
                 token = js.get("next_page_token")
                 if not token:
                     break
         if not rows:
-            return pd.DataFrame({"symbol": pd.Series(dtype=object), "date": pd.Series(dtype="datetime64[ns]"),
-                                 "close": pd.Series(dtype=float)})
-        df = pd.DataFrame(rows, columns=["symbol", "t", "close"])
+            empty = {"symbol": pd.Series(dtype=object), "date": pd.Series(dtype="datetime64[ns]"),
+                     "close": pd.Series(dtype=float)}
+            if with_open:
+                empty["open"] = pd.Series(dtype=float)
+            return pd.DataFrame(empty)
+        df = pd.DataFrame(rows, columns=cols)
         df["date"] = _ny_dates(df["t"])
         days = S.nyse_days(df["date"].min(), df["date"].max())
         off = ~df["date"].isin(days)
@@ -367,6 +380,37 @@ class Client:
         df = df[~off]
         return (df.drop(columns="t").drop_duplicates(["symbol", "date"], keep="last")
                 .sort_values(["symbol", "date"]).reset_index(drop=True))
+
+    def corporate_actions(self, symbols, start, end, types=("spin_off", "cash_dividend")) -> pd.DataFrame:
+        """Corporate actions of `symbols` (panel tickers) with ex-dates from `start` to `end`, from
+        /v1/corporate-actions: one row per action, columns type (the response's list name, e.g.
+        spin_offs), symbol (panel ticker; a spin-off's parent), ex_date, new_symbol (a spin-off's new
+        company), special (cash dividends), rate (cash per share, or new shares per spin-off) and
+        source_rate (parent shares per spin-off). Used to name and check the corporate action behind a
+        spin-off day (hfd.spinoffs)."""
+        syms = sorted(dict.fromkeys(symbols))
+        cols = ["type", "symbol", "ex_date", "new_symbol", "special", "rate", "source_rate"]
+        rows: list[dict] = []
+        for i in range(0, len(syms), self.batch):
+            base = {"symbols": ",".join(to_alpaca(s) for s in syms[i:i + self.batch]), "types": ",".join(types),
+                    "start": pd.Timestamp(start).date().isoformat(), "end": pd.Timestamp(end).date().isoformat(),
+                    "limit": 1000, "sort": "asc"}
+            token = None
+            while True:
+                js = self.get(base if token is None else {**base, "page_token": token}, url=ACTIONS_URL)
+                for kind, items in (js.get("corporate_actions") or {}).items():
+                    for it in items or ():
+                        sym = it.get("symbol") or it.get("source_symbol") or it.get("target_symbol") or ""
+                        new = it.get("new_symbol")
+                        rows.append({"type": kind, "symbol": from_alpaca(sym), "ex_date": it.get("ex_date"),
+                                     "new_symbol": from_alpaca(new) if new else None, "special": it.get("special"),
+                                     "rate": it.get("rate", it.get("new_rate")), "source_rate": it.get("source_rate")})
+                token = js.get("next_page_token")
+                if not token:
+                    break
+        out = pd.DataFrame(rows, columns=cols)
+        out["ex_date"] = pd.to_datetime(out["ex_date"], errors="coerce")
+        return out
 
 
 # ---------------------------------------------------------------------------------------------
@@ -598,4 +642,4 @@ __all__ = ["Client", "AlpacaError", "key_status", "load_keys", "user_env", "keys
            "from_alpaca", "last_complete_session", "close_returns", "load_returns", "save_returns", "merge_returns",
            "plan_downloads", "update", "load_result", "switch_allowed", "write_log", "read_log", "refresh",
            "splice", "returns_file", "result_file", "FEEDS", "RULE_IDS", "FEED_VAR", "DEFAULT_FEED", "ETFS",
-           "FROZEN_END", "SPLICE_START"]
+           "FROZEN_END", "SPLICE_START", "BARS_URL", "ACTIONS_URL"]

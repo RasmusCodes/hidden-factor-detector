@@ -155,6 +155,45 @@ def test_bars_batches_symbols_follows_pages_and_maps_share_classes():
     assert c.calls == 3
 
 
+def test_bars_can_keep_the_open():
+    b = bar("2026-12-01", 10.0)
+    b["o"] = 9.5
+    s = Session([Resp(payload={"bars": {"AAPL": [b]}}), Resp(payload={"bars": {}})])
+    c, _ = make_client(s)
+    out = c.bars(["AAPL"], "2026-12-01", "2026-12-01", adjustment="split", with_open=True)
+    assert list(out.columns) == ["symbol", "close", "open", "date"] and out["open"].iloc[0] == 9.5
+    empty = c.bars(["AAPL"], "2026-12-02", "2026-12-02", with_open=True)
+    assert empty.empty and "open" in empty.columns
+
+
+def test_corporate_actions_name_spin_offs_and_special_dividends():
+    s = Session([
+        Resp(payload={"corporate_actions": {
+            "spin_offs": [{"source_symbol": "DHR", "new_symbol": "VLTO", "ex_date": "2023-10-02", "new_rate": 1.0,
+                           "source_rate": 3.0}],
+            "cash_dividends": [{"symbol": "BRK.B", "rate": 5.0, "special": True, "ex_date": "2023-10-03"}]},
+            "next_page_token": "p2"}),
+        Resp(payload={"corporate_actions": {"cash_dividends": [
+            {"symbol": "DHR", "rate": 0.27, "special": False, "ex_date": "2023-12-28"}]}, "next_page_token": None}),
+    ])
+    c, _ = make_client(s)
+    out = c.corporate_actions(["DHR", "BRK-B"], "2023-09-01", "2023-12-31")
+    assert all(x["url"] == AL.ACTIONS_URL for x in s.calls) and s.calls[1]["params"]["page_token"] == "p2"
+    p = s.calls[0]["params"]
+    assert p["symbols"] == "BRK.B,DHR" and p["types"] == "spin_off,cash_dividend" and p["start"] == "2023-09-01"
+    spin = out[out["type"] == "spin_offs"].iloc[0]
+    assert spin["symbol"] == "DHR" and spin["new_symbol"] == "VLTO" and spin["ex_date"] == pd.Timestamp("2023-10-02")
+    assert spin["rate"] == 1.0 and spin["source_rate"] == 3.0          # one new share for three parent shares
+    special = out[(out["type"] == "cash_dividends") & (out["special"] == True)]  # noqa: E712
+    assert list(special["symbol"]) == ["BRK-B"] and len(out) == 3
+
+
+def test_requests_go_only_to_the_two_endpoints():
+    c, _ = make_client(Session([]))
+    with pytest.raises(ValueError, match="not an endpoint"):
+        c.get({"symbols": "SPY"}, url="https://example.com/elsewhere")
+
+
 def test_every_request_names_the_clients_feed():
     s = Session([Resp(payload={"bars": {}}), Resp(payload={"bars": {}})])
     c, _ = make_client(s)                                                # iex, the default for paper-only accounts
