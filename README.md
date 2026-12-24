@@ -30,7 +30,7 @@ python -m venv .venv
 .venv\Scripts\activate            # Windows; source .venv/bin/activate elsewhere
 pip install -r requirements.txt
 pip install --no-deps -e .
-python -m pytest                   # 130 tests, about 2 minutes
+python -m pytest                   # 132 tests, about 2 minutes
 python -u scripts/refresh_data.py  # download the public data and build the factor library
 streamlit run app/dashboard.py --server.port 8897
 ```
@@ -117,11 +117,17 @@ disallows scripts.
    [Environment]::SetEnvironmentVariable("APCA_API_SECRET_KEY", [Net.NetworkCredential]::new("", (Read-Host "Alpaca secret key" -AsSecureString)).Password, "User")
    ```
 
-3. Never put the keys in a file (no `.env`, script, notebook or config file) or on a command line. The
-   code reads them from the environment, or from the user environment in the registry when the process
-   started before they were set (an open terminal, the scheduled task), and sends them only to
-   `data.alpaca.markets`; it never prints, logs or writes them. To remove them, set each variable to
-   `$null` with the same command.
+   Or, if the pair is already in a dotenv file kept out of version control (lines
+   `APCA_API_KEY_ID=...` and `APCA_API_SECRET_KEY=...`), write that file's path on one line of
+   `alpaca_keys_path.txt` in the repository root. That setting file is git-ignored. The code reads only
+   those two names from the dotenv file, when it runs, and copies them nowhere.
+
+3. Each key is looked up in the process environment, then in the user environment in the registry (for
+   a process started before it was set: an open terminal, the scheduled task), then in the keys file.
+   The keys go only to `data.alpaca.markets`; the code never prints, logs or writes them, and the logs
+   and the manifest name only where each key was found. Never put the keys themselves in this
+   repository (script, notebook or config file) or on a command line. To remove them, set each variable
+   to `$null` with the same command, or empty `alpaca_keys_path.txt`.
 
 The Basic plan allows 200 calls a minute and withholds the latest 15 minutes of SIP data; the client
 waits 0.35 s between calls, backs off on rate-limit replies, and asks only for completed sessions. A
@@ -186,7 +192,7 @@ src/hfd/      engine (linalg, pca, nfactors, rotation, subspace, robust, fa, bay
 app/          Streamlit dashboard and Plotly chart builders
 web/          static web terminal (JavaScript engine port, SVG charts, public-data bundle, parity test)
 scripts/      data refresh and build, proxy test, experiments, analysis, figures, web export
-tests/        130 tests (engine checked against numpy / scipy / scikit-learn / statsmodels; parsers and
+tests/        132 tests (engine checked against numpy / scipy / scikit-learn / statsmodels; parsers and
               downloads tested offline with mocked responses, no keys needed)
 reports/      pre-registration, experiment reports, figures
 samples/      public sample data (Ken French industries)

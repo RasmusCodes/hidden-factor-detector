@@ -17,12 +17,14 @@ HTTP 429 and server errors), and no SIP data from the latest 15 minutes (`end` i
 minutes in the past, for both feeds). It asks only for completed sessions: before 20:00 New York time,
 the latest day requested is the previous trading day.
 
-Keys: the user's Alpaca key pair, stored as the user environment variables APCA_API_KEY_ID and
-APCA_API_SECRET_KEY (README, "Alpaca keys"). They are read from this process's environment, else from
-the user's environment in the registry (HKCU\\Environment), because a process started before the user
-set them (an open app, a scheduled task) does not have them in its environment. The values go only into
-the two request headers sent to data.alpaca.markets. They are never printed, logged or written, and
-they are removed from any error message.
+Keys: the user's Alpaca key pair, APCA_API_KEY_ID and APCA_API_SECRET_KEY (README, "Alpaca keys"). Each is
+read from this process's environment, else from the user's environment in the registry
+(HKCU\\Environment), because a process started before the user set them (an open app, a scheduled task)
+does not have them in its environment, else from a keys file: a dotenv file whose path is the one line
+of the git-ignored setting file alpaca_keys_path.txt in the repository root. Only those two names are
+read from the keys file, at run time; nothing is copied. The values go only into the two request
+headers sent to data.alpaca.markets. They are never printed, logged or written, and they are removed
+from any error message; statuses name where a key was found, never its value or the file's location.
 
 Store (data/raw/local/alpaca, never committed): returns_<feed>.parquet holds daily close-to-close
 returns from `adjustment=all` bars (splits, dividends and spin-offs), one column per ticker in the
@@ -34,6 +36,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -44,9 +47,11 @@ import pandas as pd
 
 from . import sources as S
 from .overlap import FEEDS, RULE_IDS, check_feed
+from .paths import ROOT
 
 BARS_URL = "https://data.alpaca.markets/v2/stocks/bars"
 KEY_ID, KEY_SECRET = "APCA_API_KEY_ID", "APCA_API_SECRET_KEY"
+KEYS_PATH_FILE = ROOT / "alpaca_keys_path.txt"   # git-ignored; one line: the path of a dotenv file with the keys
 FEED_VAR, DEFAULT_FEED = "HFD_ALPACA_FEED", "iex"   # paper-only accounts are entitled to IEX data only
 NO_KEYS = "not refreshed: the Alpaca keys are not set (APCA_API_KEY_ID, APCA_API_SECRET_KEY; README, 'Alpaca keys')"
 MIN_INTERVAL = 0.35                        # seconds between calls: about 170 a minute, under the plan's 200
@@ -97,26 +102,106 @@ def user_env(name: str) -> str | None:
     return value or None
 
 
-def _lookup(name: str, env, reg) -> tuple[str | None, str]:
+def _read_text(path: Path) -> str:
+    raw = Path(path).read_bytes()
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):                # UTF-16 with a byte-order mark
+        return raw.decode("utf-16")
+    return raw.decode("utf-8-sig", errors="replace")
+
+
+def keys_file_path(setting: Path | None = None) -> Path | None:
+    """The keys file named by the setting file (KEYS_PATH_FILE unless given): its first line that is not
+    blank or a comment, quotes dropped, ~ and environment variables expanded, a relative path taken from
+    the repository root. None without a setting."""
+    setting = Path(KEYS_PATH_FILE if setting is None else setting)
+    try:
+        lines = _read_text(setting).splitlines()
+    except (OSError, UnicodeError):
+        return None
+    for line in lines:
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        s = s.strip("\"'").strip()
+        p = Path(os.path.expandvars(os.path.expanduser(s)))
+        return p if p.is_absolute() else ROOT / p
+    return None
+
+
+def read_keys_file(path: Path | None) -> dict[str, str]:
+    """APCA_API_KEY_ID and APCA_API_SECRET_KEY from a dotenv file: NAME=value lines, with `export`,
+    quotes and comments allowed; the last definition wins. Every other line is skipped without keeping
+    anything from it. A missing or unreadable file gives {}. Nothing is copied: the values go back to the
+    caller only."""
+    if path is None:
+        return {}
+    try:
+        text = _read_text(path)
+    except (OSError, UnicodeError):
+        return {}
+    out: dict[str, str] = {}
+    for line in text.splitlines():
+        s = re.sub(r"^export\s+", "", line.strip())
+        name, eq, value = s.partition("=")
+        name = name.strip()
+        if not eq or name not in (KEY_ID, KEY_SECRET):
+            continue
+        value = value.strip()
+        if value[:1] in ("'", '"'):
+            end = value.find(value[0], 1)
+            value = value[1:end] if end > 0 else value[1:]
+        else:
+            value = re.split(r"\s+#", value, maxsplit=1)[0]
+        value = value.strip()
+        if value:
+            out[name] = value
+    return out
+
+
+def keys_file_env(name: str) -> str | None:
+    """A key from the keys file of the setting file (read now, so a changed setting counts at once)."""
+    return read_keys_file(keys_file_path()).get(name)
+
+
+def keys_file_status(setting: Path | None = None) -> dict:
+    """Whether a keys file is set up, exists, and which of the two key names it holds: names only, never
+    a value or the file's location."""
+    p = keys_file_path(setting)
+    if p is None:
+        return {"configured": False, "found": False, "names": []}
+    found = p.is_file()
+    have = read_keys_file(p) if found else {}
+    return {"configured": True, "found": found, "names": [n for n in (KEY_ID, KEY_SECRET) if n in have]}
+
+
+def _lookup(name: str, env, reg, kf=None) -> tuple[str | None, str]:
     v = (env.get(name) or "").strip()
     if v:
         return v, "process environment"
     v = reg(name)
     if v:
         return v, "user environment (registry)"
+    if kf is not None:
+        v = kf(name)
+        if v:
+            return v, "keys file"
     return None, "not set"
 
 
-def key_status(env=None, reg=user_env) -> dict[str, str]:
-    """Where each key variable was found, never its value, e.g. {'APCA_API_KEY_ID': 'not set', ...}."""
+def key_status(env=None, reg=user_env, kf=None) -> dict[str, str]:
+    """Where each key variable was found, never its value, e.g. {'APCA_API_KEY_ID': 'keys file', ...}.
+    Lookup order: the process environment, the user environment (reg), the keys file (kf; default: the
+    one named in KEYS_PATH_FILE)."""
     env = os.environ if env is None else env
-    return {n: _lookup(n, env, reg)[1] for n in (KEY_ID, KEY_SECRET)}
+    kf = keys_file_env if kf is None else kf
+    return {n: _lookup(n, env, reg, kf)[1] for n in (KEY_ID, KEY_SECRET)}
 
 
-def load_keys(env=None, reg=user_env) -> tuple[str, str] | None:
-    """The key pair, or None unless both variables are set."""
+def load_keys(env=None, reg=user_env, kf=None) -> tuple[str, str] | None:
+    """The key pair, or None unless both are found (same lookup order as key_status)."""
     env = os.environ if env is None else env
-    kid, sec = (_lookup(n, env, reg)[0] for n in (KEY_ID, KEY_SECRET))
+    kf = keys_file_env if kf is None else kf
+    kid, sec = (_lookup(n, env, reg, kf)[0] for n in (KEY_ID, KEY_SECRET))
     return (kid, sec) if kid and sec else None
 
 
@@ -435,17 +520,20 @@ def read_log(folder: Path) -> dict:
     return json.loads(p.read_text(encoding="utf-8")).get("alpaca_bars", {}) if p.exists() else {}
 
 
-def refresh(folder: Path, universe, yahoo_names, env=None, reg=user_env, session=None, now=None, log=print) -> dict:
+def refresh(folder: Path, universe, yahoo_names, env=None, reg=user_env, session=None, now=None, log=print,
+            kf=None) -> dict:
     """The refresh step: download only when the feed setting is valid, both keys are set and the overlap
     test passed for that feed; otherwise record why the series stay where they are. A failed download
-    keeps the stored data."""
-    entry = {"fetched_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"), "keys": key_status(env, reg)}
+    keeps the stored data. `kf` looks a key up in the keys file (default: the one named in
+    KEYS_PATH_FILE)."""
+    entry = {"fetched_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+             "keys": key_status(env, reg, kf)}
     try:
         feed, where = feed_setting(env, reg)
     except ValueError as exc:
         feed, where, bad = None, None, str(exc)
     entry.update(feed=feed, feed_source=where)
-    keys = load_keys(env, reg)
+    keys = load_keys(env, reg, kf)
     if feed is None:
         entry.update(status="skipped", reason=f"not refreshed: {bad}")
     elif keys is None:
@@ -505,7 +593,8 @@ def splice(stocks: pd.DataFrame, etfs: pd.DataFrame, alp: pd.DataFrame, result: 
     return out, e_out, info
 
 
-__all__ = ["Client", "AlpacaError", "key_status", "load_keys", "user_env", "scrub", "feed_setting", "to_alpaca",
+__all__ = ["Client", "AlpacaError", "key_status", "load_keys", "user_env", "keys_file_path", "read_keys_file",
+           "keys_file_env", "keys_file_status", "KEYS_PATH_FILE", "scrub", "feed_setting", "to_alpaca",
            "from_alpaca", "last_complete_session", "close_returns", "load_returns", "save_returns", "merge_returns",
            "plan_downloads", "update", "load_result", "switch_allowed", "write_log", "read_log", "refresh",
            "splice", "returns_file", "result_file", "FEEDS", "RULE_IDS", "FEED_VAR", "DEFAULT_FEED", "ETFS",

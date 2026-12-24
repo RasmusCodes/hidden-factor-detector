@@ -14,7 +14,8 @@ thresholds are the rule's; this script never changes them. The build joins the t
 that file says the test passed under the feed's rule id.
 
 Exit code: 0 passed, 1 failed, 3 keys not set, 4 invalid HFD_ALPACA_FEED. The keys are read from the
-environment (or the user's environment in the registry) and never printed.
+environment, the user's environment in the registry, or the keys file named in alpaca_keys_path.txt
+(README, "Alpaca keys"), and never printed: the script names where each was found, nothing more.
 """
 from __future__ import annotations
 
@@ -56,10 +57,13 @@ def main() -> int:
     say(f"feed: {feed} ({where}); rule {OV.RULE_IDS[feed]}"
         + ("; IEX = trades of one exchange (what a paper-only account is entitled to)" if feed == "iex" else
            "; SIP = consolidated tape (needs a full account)"))
-    keys = AL.load_keys()
+    keys, status, kfile = AL.load_keys(), AL.key_status(), AL.keys_file_status()
+    file_note = (f"keys file: {'found' if kfile['found'] else 'NOT FOUND'}, names in it: {kfile['names'] or 'none'}"
+                 if kfile["configured"] else "no keys file set up")
     if keys is None:
-        say(f"Alpaca keys not set: {AL.key_status()} (README, 'Alpaca keys'); nothing downloaded")
+        say(f"Alpaca keys not set: {status}; {file_note} (README, 'Alpaca keys'); nothing downloaded")
         return 3
+    say(f"keys found: {status}; {file_note}")
     meta = frozen.ensure(log=say)
     if meta is None:
         say("no frozen Yahoo snapshot and no caches to copy it from: nothing to compare")

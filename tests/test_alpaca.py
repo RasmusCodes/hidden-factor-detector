@@ -66,6 +66,59 @@ def test_one_missing_key_means_no_keys_and_status_never_shows_values():
     assert KEY not in json.dumps(st)
 
 
+def write_keys_file(folder, text, encoding="utf-8"):
+    dotenv = folder / "keys.dotenv"
+    dotenv.write_text(text, encoding=encoding)
+    setting = folder / "alpaca_keys_path.txt"
+    setting.write_text(f'# the keys file\n\n"{dotenv}"\n', encoding="utf-8")
+    return dotenv, setting
+
+
+def test_keys_file_is_looked_up_last_and_only_for_the_two_names(tmp_path, monkeypatch):
+    dotenv, setting = write_keys_file(tmp_path, (
+        "# other projects' settings\n"
+        f"{AL.KEY_ID}=old-id\n"
+        "OTHER_SECRET=never-read\n"
+        f'export {AL.KEY_ID}="{KEY}"\n'
+        f"{AL.KEY_SECRET} = '{SECRET}'   # paper account\n"))
+    assert AL.keys_file_path(setting) == dotenv
+    assert AL.read_keys_file(dotenv) == {AL.KEY_ID: KEY, AL.KEY_SECRET: SECRET}   # the last definition wins
+    monkeypatch.setattr(AL, "KEYS_PATH_FILE", setting)
+    none = lambda n: None                                                          # noqa: E731
+    assert AL.load_keys({}, reg=none) == (KEY, SECRET)
+    st, fs = AL.key_status({}, reg=none), AL.keys_file_status()
+    assert st == {AL.KEY_ID: "keys file", AL.KEY_SECRET: "keys file"}
+    assert fs == {"configured": True, "found": True, "names": [AL.KEY_ID, AL.KEY_SECRET]}
+    shown = json.dumps([st, fs])
+    assert KEY not in shown and SECRET not in shown and str(tmp_path) not in shown and "never-read" not in shown
+    # the process environment and the user environment come first, name by name
+    assert AL.load_keys({AL.KEY_ID: "a1"}, reg={AL.KEY_SECRET: "b2"}.get) == ("a1", "b2")
+    assert AL.key_status({AL.KEY_ID: "a1"}, reg=none) == {AL.KEY_ID: "process environment", AL.KEY_SECRET: "keys file"}
+    # an explicit lookup replaces the file (as the tests do)
+    assert AL.load_keys({}, reg=none, kf=none) is None
+
+
+def test_a_missing_or_partial_keys_file_means_no_keys(tmp_path, monkeypatch):
+    none = lambda n: None                                                          # noqa: E731
+    assert AL.keys_file_status() == {"configured": False, "found": False, "names": []}
+    assert AL.key_status({}, reg=none) == {AL.KEY_ID: "not set", AL.KEY_SECRET: "not set"}
+    setting = tmp_path / "alpaca_keys_path.txt"
+    setting.write_text(str(tmp_path / "missing.dotenv"), encoding="utf-8")
+    monkeypatch.setattr(AL, "KEYS_PATH_FILE", setting)
+    assert AL.keys_file_status() == {"configured": True, "found": False, "names": []}
+    assert AL.load_keys({}, reg=none) is None
+    dotenv, setting = write_keys_file(tmp_path, f"{AL.KEY_ID}={KEY}\n")
+    monkeypatch.setattr(AL, "KEYS_PATH_FILE", setting)
+    assert AL.keys_file_status()["names"] == [AL.KEY_ID]
+    assert AL.load_keys({}, reg=none) is None
+    assert AL.key_status({}, reg=none) == {AL.KEY_ID: "keys file", AL.KEY_SECRET: "not set"}
+    # a file saved as UTF-16 (Windows PowerShell 5.1's default) and a relative path in the setting
+    write_keys_file(tmp_path, f"{AL.KEY_ID}={KEY}\r\n{AL.KEY_SECRET}={SECRET}\r\n", encoding="utf-16")
+    assert AL.load_keys({}, reg=none) == (KEY, SECRET)
+    setting.write_text("keys.dotenv\n", encoding="utf-8")
+    assert AL.keys_file_path(setting) == AL.ROOT / "keys.dotenv"
+
+
 # ---- feed ----------------------------------------------------------------------------------------
 
 def test_feed_defaults_to_iex_and_any_other_value_stops_instead_of_falling_back():
@@ -250,6 +303,12 @@ def test_refresh_waits_for_a_passed_overlap_test(tmp_path):
     e = AL.refresh(tmp_path, ["SPY"], {"SPY"}, env=env, reg=lambda n: None, session=Session([]), log=lambda m: None)
     assert "not 'alpaca-overlap-iex-v1'" in e["reason"]
     assert KEY not in (tmp_path / AL.LOG_FILE).read_text(encoding="utf-8")
+    # keys from a keys file count the same; the log names the source only
+    e = AL.refresh(tmp_path, ["SPY"], {"SPY"}, env={}, reg=lambda n: None, kf=KEYS_ENV.get, session=Session([]),
+                   log=lambda m: None)
+    assert e["keys"] == {AL.KEY_ID: "keys file", AL.KEY_SECRET: "keys file"} and "not 'alpaca-overlap-iex-v1'" in e["reason"]
+    text = (tmp_path / AL.LOG_FILE).read_text(encoding="utf-8")
+    assert KEY not in text and SECRET not in text
 
 
 def test_refresh_never_uses_another_feeds_result_or_a_bad_setting(tmp_path):
