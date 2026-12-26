@@ -263,8 +263,8 @@ def build(out: Path, raw: Path = PUBLIC_RAW, samples: Path | None = SAMPLES,
             feed, feed_src = AL.feed_setting()
         except ValueError as exc:
             feed, feed_src, sp = None, None, {"switched": False, "reason": f"not refreshed: {exc}", "feed": None}
-        # spin-off days Yahoo left unadjusted (docs/spinoff_days.md): Alpaca's value from the local file,
-        # else missing
+        # spin-off days Yahoo left unadjusted (docs/spinoff_days.md): the value checked against the listed
+        # terms (Amendment 2) from the local file, else missing
         tr, man["spinoff_days"] = spinoffs.apply(tr, spinoffs.load_values(alpaca_dir, feed))
         # CoreSite's dividends on Cencora's history (docs/frozen_cor_days.md): Cencora's own return from
         # the local file, else missing

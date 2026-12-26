@@ -78,6 +78,36 @@ previous close:
 - J 2025-05-16, a small second distribution of Amentum shares: not replaced, since its gap to Alpaca's
   return is below 1%.
 
+## Amendment 2 (2026-12-26, written after the adjustment check's calibration)
+
+Under v1 and Amendment 1, a replaced day takes Alpaca's all-adjusted return. Addendum 2 of the Alpaca
+adjustment check ([alpaca_adjustment_check.md](alpaca_adjustment_check.md)) values an applied spin-off
+from its listed terms instead: the listed-terms return `h = r_split + V / P`, where `V` is the new
+company's close on the ex-date times the share ratio and `P` the parent's previous close. Its
+calibration lists APTV 2026-04-01 and SKYD 2026-10-14 among the spin-offs whose Alpaca value is 1 point
+or more from `h`. That check covers only Alpaca days after 2026-11-12, so these two days kept Alpaca's
+value.
+
+This amendment was written on 2026-12-26, after that calibration and before the two days were put
+through the check. Both are expected to be flagged. The rule is the check's own, unchanged; nothing in
+it is chosen for these two days.
+
+**Amended rule.** Each replaced day is put through the adjustment check (`alpaca-adjustment-check-v1`
+with Addendum 2) as an Alpaca day that holds Alpaca's all-adjusted return:
+
+- The check uses the parent's split-adjusted and raw bars of the configured feed, with `asof` =
+  2026-11-12 as in v1, and its corporate actions. The new company's raw close on the ex-date is read
+  with `asof` = the ex-date.
+- If the day is flagged as a spin-off adjustment off its listed terms (1 point or more), it takes `h`.
+- If it is valued within 1 point, it keeps Alpaca's value.
+- If it cannot be valued, the spin-off counts as not applied, or the check does not treat the day as a
+  listed spin-off, it is set missing. Such a day's value cannot be confirmed, and the unadjusted Yahoo
+  value is never used again.
+
+The checked values stay local, next to Alpaca's values. A day whose checked entry was made from another
+Alpaca value than the one stored now is set missing until it is checked again.
+`scripts/value_spinoff_days.py` runs the check and prints each day's date, ticker, kind and handling.
+
 ## Result
 
 Two days are replaced (`hfd.spinoffs.DAYS`):
@@ -119,10 +149,11 @@ so this rule leaves them unchanged.
 ## What is committed, and what stays local
 
 The repository holds the date, ticker and reason of each replaced day (`hfd.spinoffs.DAYS` and the table
-above). Alpaca's values stay in `data/raw/local/alpaca` and are never committed, like all Alpaca data.
-The build replaces each listed day from that local file. Without the file, the day's return is set to
-missing: the unadjusted value is never used again.
+above). Alpaca's values and the checked values stay in `data/raw/local/alpaca` and are never committed,
+like all Alpaca data. The build replaces each listed day from the checked values (Amendment 2). Without
+them, the day's return is set to missing: the unadjusted value is never used again.
 
 `scripts/find_spinoff_days.py` downloads the bars, applies the v1 screen and Amendment 1, and asks the
 corporate-actions endpoint for every name's actions. It checks each listed event against its terms,
-writes the local values and prints the list.
+writes Alpaca's values and prints the list. `scripts/value_spinoff_days.py` then puts each listed day
+through the adjustment check (Amendment 2) and writes the checked values.

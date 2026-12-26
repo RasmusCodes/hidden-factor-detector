@@ -1,4 +1,5 @@
-"""Spin-off days in the frozen Yahoo panel (docs/spinoff_days.md, rule spinoff-days-v1 with Amendment 1).
+"""Spin-off days in the frozen Yahoo panel (docs/spinoff_days.md, rule spinoff-days-v1 with Amendments 1
+and 2).
 
 statarb's Yahoo panel books a spin-off day by the open-to-close return when Yahoo encoded the spin-off
 as an odd-ratio split, and otherwise books the unadjusted price drop as a loss. detect() applies the
@@ -6,9 +7,16 @@ v1 screen to return frames: Alpaca's adjustment shows a distribution of at least
 differs from Alpaca's all-adjusted return by at least 1%. select() applies Amendment 1: of those days,
 only the ones with a spin-off or special cash dividend listed by Alpaca's corporate-actions endpoint
 that Yahoo booked as the unadjusted price move are replaced. DAYS lists the replaced days (date,
-ticker, reason) as found by scripts/find_spinoff_days.py; apply() puts Alpaca's all-adjusted return on
-each of them, from the local values file, or sets the day missing when that file has no value. Alpaca's
-values are never committed.
+ticker, reason) as found by scripts/find_spinoff_days.py, which stores Alpaca's all-adjusted return on
+each (load_alpaca).
+
+Amendment 2 (2026-12-26): check_days() puts each listed day through the Alpaca adjustment check
+(hfd.adjcheck.check_span, rule alpaca-adjustment-check-v1 with Addendum 2) as an Alpaca day holding
+that return. A day flagged as a spin-off off its listed terms takes the listed-terms return, a day
+within the tolerance keeps Alpaca's value, and any other outcome sets the day missing.
+scripts/value_spinoff_days.py stores the result (save_checked); load_values() reads it, and apply()
+puts each value on its day, or sets the day missing when there is none. Alpaca's values and the
+checked values are never committed.
 """
 from __future__ import annotations
 
@@ -17,10 +25,13 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from . import adjcheck as AC
 from .overlap import check_feed
 
 RULE_ID = "spinoff-days-v1"
-AMENDMENT = "Amendment 1 (2026-12-24): only listed spin-offs and special dividends that Yahoo left unadjusted"
+AMENDMENT = ("Amendments 1 and 2 (2026-12-24, 2026-12-26): only listed spin-offs and special dividends that Yahoo "
+             "left unadjusted; each replaced day checked against its listed terms (alpaca-adjustment-check-v1, "
+             "Addendum 2)")
 WINDOW = (pd.Timestamp("2016-01-04"), pd.Timestamp("2026-11-12"))
 DOWNLOAD_FROM = pd.Timestamp("2015-12-31")
 ASOF = "2026-11-12"
@@ -28,6 +39,13 @@ MIN_DIST = 0.01            # a distribution of at least 1% of the previous close
 MIN_GAP = 0.01             # Yahoo's return at least 1% away from Alpaca's all-adjusted return
 BOOKING_TOL = 0.005        # how Yahoo booked the day: unadjusted / open-to-close within 0.5%
 REASON_DAYS = 3            # a corporate action within 3 calendar days of the date names the reason
+
+# Amendment 2: what the adjustment check makes of a listed day, besides its own spin-off kinds
+WITHIN = "spin-off within 1 point of its listed terms"
+NOT_SPIN = "not checked as a listed spin-off"
+NO_ALPACA = "no Alpaca value stored"
+KEPT = "Alpaca's value kept"
+CHECK_COLS = ["date", "ticker", "alpaca", "value", "kind", "reason", "handling"]
 
 # (date, ticker, reason): the days spinoff-days-v1 with Amendment 1 replaces, from
 # scripts/find_spinoff_days.py (run 2026-12-24, IEX feed; Alpaca's history starts in July 2020 for
@@ -40,6 +58,10 @@ DAYS: tuple[tuple[str, str, str], ...] = (
 
 def values_file(feed: str) -> str:
     return f"spinoff_returns_{check_feed(feed)}.parquet"
+
+
+def checked_file(feed: str) -> str:
+    return f"spinoff_checked_{check_feed(feed)}.parquet"
 
 
 def one_day_returns(bars: pd.DataFrame, days: pd.DatetimeIndex, field: str = "close") -> pd.DataFrame:
@@ -151,17 +173,20 @@ def holding_return(prev_close: float, close: float, distributed: float) -> float
     return (close + distributed) / prev_close - 1.0
 
 
-def load_values(folder: Path, feed: str | None) -> pd.Series | None:
-    """Alpaca's all-adjusted returns on the listed days, indexed by (date, ticker); None without a file
-    (or without a valid feed)."""
+def _by_day(df: pd.DataFrame, col: str) -> pd.Series:
+    return pd.Series(df[col].to_numpy(dtype=float),
+                     index=pd.MultiIndex.from_arrays([pd.DatetimeIndex(df["date"]), df["ticker"].astype(str)]))
+
+
+def load_alpaca(folder: Path, feed: str | None) -> pd.Series | None:
+    """Alpaca's all-adjusted returns on the listed days (written by scripts/find_spinoff_days.py),
+    indexed by (date, ticker); None without a file (or without a valid feed)."""
     if feed is None:
         return None
     p = Path(folder) / values_file(feed)
     if not p.exists():
         return None
-    df = pd.read_parquet(p)
-    return pd.Series(df["alpaca"].to_numpy(dtype=float),
-                     index=pd.MultiIndex.from_arrays([pd.DatetimeIndex(df["date"]), df["ticker"].astype(str)]))
+    return _by_day(pd.read_parquet(p), "alpaca")
 
 
 def save_values(folder: Path, feed: str, cand: pd.DataFrame) -> Path:
@@ -174,10 +199,80 @@ def save_values(folder: Path, feed: str, cand: pd.DataFrame) -> Path:
     return p
 
 
+def check_days(client, alpaca: pd.Series | None, days=DAYS, asof: str = ASOF) -> tuple[pd.DataFrame, dict]:
+    """Amendment 2: each listed day through the Alpaca adjustment check (hfd.adjcheck.check_span, with
+    Addendum 2) as an Alpaca day holding Alpaca's all-adjusted return from `alpaca`; the parent's bars are
+    read as of `asof`. A day flagged as a spin-off off its listed terms takes the listed-terms return; a
+    spin-off valued within the tolerance keeps Alpaca's value; a day that cannot be valued, a spin-off not
+    applied, a day the check does not value as a listed spin-off and a day without an Alpaca value are set
+    missing. Returns one row per day (CHECK_COLS: Alpaca values, local only) and the info (dates,
+    tickers, kinds, handling and counts, never a value)."""
+    rows, calls = [], client.calls
+    for d, t, _ in days:
+        ts = pd.Timestamp(d)
+        a = alpaca.get((ts, t)) if alpaca is not None else None
+        a = float(a) if a is not None and np.isfinite(a) else np.nan
+        row = {"date": ts, "ticker": t, "alpaca": a, "value": np.nan, "kind": NO_ALPACA, "reason": "",
+               "handling": AC.SET_MISSING}
+        if np.isfinite(a):
+            frame = pd.DataFrame({t: [a]}, index=pd.DatetimeIndex([ts]))
+            flags, info, _ = AC.check_span(client, frame, pd.Timestamp(asof))
+            f = flags[(pd.to_datetime(flags["date"]) == ts).to_numpy() & (flags["ticker"] == t).to_numpy()]
+            if len(f) and f["kind"].iloc[0] == AC.SPIN_OFF_TERMS and np.isfinite(f["value"].iloc[0]):
+                row.update(value=float(f["value"].iloc[0]), kind=AC.SPIN_OFF_TERMS, reason=f["reason"].iloc[0],
+                           handling=AC.REPLACED)
+            elif len(f) and f["kind"].iloc[0] in (AC.SPIN_NO_VALUE, AC.SPIN_UNAPPLIED):
+                row.update(kind=f["kind"].iloc[0], reason=f["reason"].iloc[0])
+            elif len(f):                     # flagged as a dividend day: the spin-off is not listed that day
+                row.update(kind=NOT_SPIN, reason=f["kind"].iloc[0])
+            elif info.get("spinoff_days") == 1:
+                row.update(value=a, kind=WITHIN, handling=KEPT)
+            else:
+                row.update(kind=NOT_SPIN, reason="; ".join(sorted(info.get("not_checked") or {})))
+        rows.append(row)
+    out = pd.DataFrame(rows, columns=CHECK_COLS)
+    lines = [f"{r.date.date()} {r.ticker}: {r.kind}{f'; {r.reason}' if r.reason else ''} ({r.handling})"
+             for r in out.itertuples(index=False)]
+    info = {"rule_id": RULE_ID, "amendment": AMENDMENT, "check_rule": AC.RULE_ID, "check_addendum": AC.ADDENDUM,
+            "asof": str(asof), "feed": getattr(client, "feed", None), "listed": len(out),
+            "replaced": int((out["handling"] == AC.REPLACED).sum()), "kept": int((out["handling"] == KEPT).sum()),
+            "set_missing": int((out["handling"] == AC.SET_MISSING).sum()), "calls": client.calls - calls,
+            "days": lines}
+    return out, info
+
+
+def save_checked(folder: Path, feed: str, checked: pd.DataFrame) -> Path:
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    p = folder / checked_file(feed)
+    tmp = p.with_name(p.name + ".part")
+    checked.reindex(columns=CHECK_COLS).reset_index(drop=True).to_parquet(tmp)
+    tmp.replace(p)
+    return p
+
+
+def load_values(folder: Path, feed: str | None) -> pd.Series | None:
+    """The values the build puts on the listed days (Amendment 2): each day's checked value, indexed by
+    (date, ticker), NaN where the check sets the day missing. A day checked with another Alpaca value
+    than the one stored now (load_alpaca) is left out, so the build sets it missing until it is checked
+    again. None without the checked file or Alpaca's values (or without a valid feed)."""
+    if feed is None:
+        return None
+    p = Path(folder) / checked_file(feed)
+    alp = load_alpaca(folder, feed)
+    if alp is None or not p.exists():
+        return None
+    df = pd.read_parquet(p)
+    checked, value = _by_day(df, "alpaca"), _by_day(df, "value")
+    now = alp[~alp.index.duplicated(keep="last")].reindex(checked.index)
+    same = np.isclose(checked.to_numpy(), now.to_numpy(), rtol=0.0, atol=1e-12)
+    return value[same]
+
+
 def apply(tr: pd.DataFrame, values: pd.Series | None, days=DAYS) -> tuple[pd.DataFrame, dict]:
-    """The panel with each listed day replaced by Alpaca's value from `values`, or set missing when
-    there is none (the unadjusted Yahoo value is never kept). Days or tickers the panel does not hold
-    are skipped. The info lists what was done, never a value."""
+    """The panel with each listed day replaced by its value from `values` (load_values: the checked
+    values of Amendment 2), or set missing when there is none (the unadjusted Yahoo value is never kept).
+    Days or tickers the panel does not hold are skipped. The info lists what was done, never a value."""
     out = tr.copy()
     info = {"rule_id": RULE_ID, "amendment": AMENDMENT, "listed": len(days), "replaced": 0, "set_missing": [],
             "not_in_panel": []}
@@ -201,5 +296,6 @@ def days_frame(days=DAYS) -> pd.DataFrame:
 
 
 __all__ = ["RULE_ID", "AMENDMENT", "WINDOW", "DOWNLOAD_FROM", "ASOF", "MIN_DIST", "MIN_GAP", "BOOKING_TOL", "DAYS",
-           "values_file", "one_day_returns", "open_to_close", "detect", "reasons", "listed", "select", "holding_return",
-           "load_values", "save_values", "apply", "days_frame"]
+           "WITHIN", "NOT_SPIN", "NO_ALPACA", "KEPT", "CHECK_COLS", "values_file", "checked_file", "one_day_returns",
+           "open_to_close", "detect", "reasons", "listed", "select", "holding_return", "load_alpaca", "save_values",
+           "check_days", "save_checked", "load_values", "apply", "days_frame"]

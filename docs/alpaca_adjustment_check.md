@@ -365,6 +365,7 @@ per spin-off ex-date in the spans.
 
 - The new company's close on the ex-date is IEX's last trade, not the official close.
 - A spin-off that Alpaca neither lists nor applies still passes, as above.
-- The frozen panel's spin-off days before 2026-11-13 are not changed. They keep statarb's
-  open-to-close booking, Yahoo's adjusted value, or, for APTV 2026-04-01 and SKYD 2026-10-14, Alpaca's
-  value (`spinoff-days-v1`). APTV and SKYD are among the 13 days above.
+- The frozen panel's spin-off days before 2026-11-13 are outside the check's spans. They keep statarb's
+  open-to-close booking or Yahoo's adjusted value. APTV 2026-04-01 and SKYD 2026-10-14, among the 13
+  days above, are the exception: `spinoff-days-v1` replaces them, and its Amendment 2 puts them through
+  this check (`docs/spinoff_days.md`).

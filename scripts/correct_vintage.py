@@ -7,18 +7,20 @@ Three of its inputs were wrong:
   * the local factors MKT_SPY, GROWTH, SEMIS, AI_INFRA, POWER and the GICS sector factors subtracted
     SPY's log return (or used IWF / IWD log returns) where the rest of the engine uses simple returns
     (correction of 2026-12-24);
-  * the stock panel kept the spin-off days that Yahoo left unadjusted (docs/spinoff_days.md; 2026-12-24);
+  * the stock panel kept the spin-off days that Yahoo left unadjusted (docs/spinoff_days.md; 2026-12-24).
+    Since the second correction of 2026-12-26 (Amendment 2), each of these days is checked against its
+    listed terms and takes the listed-terms return when Alpaca's value is 1 point or more away from it;
   * the stock panel added CoreSite Realty's dividends to COR's (Cencora's) return on 12 days
     (docs/frozen_cor_days.md; correction of 2026-12-26).
 
 The script first checks that the frozen Yahoo data (data/raw/local/yahoo_frozen) with the vintage's own
 GICS labels reproduces the vintage exactly under the old construction, so the inputs are the same. It
-then writes data/vintages/research-2026-11-28-corrected-2026-12-26: the vintage with those factors
+then writes data/vintages/research-2026-11-28-corrected-2026-12-26b: the vintage with those factors
 rebuilt from simple returns (hfd.build.local_factors), the spin-off days replaced in the panel
-(hfd.spinoffs.apply, Alpaca's values from the local file), COR's 12 days replaced (hfd.frozenfix.apply,
-the values written by scripts/fix_frozen_cor.py) and the monthly factors recomputed for the changed
-columns. Every other file and column is the vintage's own. The copy of 2026-12-24 is left as it was.
-Local data only, never committed.
+(hfd.spinoffs.apply, the checked values written by scripts/value_spinoff_days.py), COR's 12 days
+replaced (hfd.frozenfix.apply, the values written by scripts/fix_frozen_cor.py) and the monthly factors
+recomputed for the changed columns. Every other file and column is the vintage's own. The copies of
+2026-12-24 and 2026-12-26 are left as they were. Local data only, never committed.
 """
 from __future__ import annotations
 
@@ -42,7 +44,7 @@ from hfd.build import group_factor, local_factors  # noqa: E402
 from hfd.paths import ALPACA_DIR, FIXES_DIR, FROZEN_DIR, VINTAGES  # noqa: E402
 
 OLD = VINTAGES / "research-2026-11-28"
-NEW = VINTAGES / "research-2026-11-28-corrected-2026-12-26"
+NEW = VINTAGES / "research-2026-11-28-corrected-2026-12-26b"
 LOCAL = ["MKT_SPY", "GROWTH", "SEMIS", "AI_INFRA", "POWER"]
 
 
@@ -53,6 +55,15 @@ def max_diff(a: pd.DataFrame | pd.Series, b: pd.DataFrame | pd.Series) -> float:
         return float("inf")
     d = (a - b).abs()
     return float(np.nanmax(d.to_numpy())) if d.notna().any(axis=None) else 0.0
+
+
+def checked_days(feed: str | None) -> list[str]:
+    """Each spin-off day's check (Amendment 2): date, ticker, kind and handling, never a value."""
+    p = ALPACA_DIR / spinoffs.checked_file(feed) if feed else None
+    if p is None or not p.exists():
+        return ["not checked: the days are set missing"]
+    df = pd.read_parquet(p)
+    return [f"{pd.Timestamp(r.date).date()} {r.ticker}: {r.kind} ({r.handling})" for r in df.itertuples(index=False)]
 
 
 def old_construction(etf, tr, gics, cal, rf):
@@ -128,19 +139,24 @@ def main() -> int:
         "what": "COR's 12 CoreSite-dividend days in the stock panel replaced by Cencora's own return "
                 "(docs/frozen_cor_days.md); GICS sector factors recomputed with them.",
         "cor_days": cor, "script": "scripts/correct_vintage.py"}
+    man["correction_2026_12_26b"] = {
+        "what": "The spin-off days checked against their listed terms (docs/spinoff_days.md, Amendment 2): a day "
+                "1 point or more off takes the listed-terms return, a day within 1 point keeps Alpaca's value; "
+                "GICS sector factors recomputed with them.",
+        "spinoff_days": checked_days(feed), "script": "scripts/correct_vintage.py"}
     (NEW / "manifest.json").write_text(json.dumps(man, indent=2, default=str), encoding="utf-8")
     shas = {p.name: S.sha256(p) for p in sorted(NEW.glob("*")) if p.is_file() and p.name != "VINTAGE.txt"}
     (NEW / "VINTAGE.txt").write_text(
         f"Corrected copy of {OLD.name}, made {datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC by scripts/correct_vintage.py "
         "(corrections of 2026-12-24 and 2026-12-26, docs/data.md).\nThe local factors are rebuilt from simple returns, "
-        "the spin-off days of docs/spinoff_days.md and COR's days of docs/frozen_cor_days.md are replaced; every "
-        "other file and column is the vintage's own.\n"
+        "the spin-off days of docs/spinoff_days.md (checked against their listed terms, Amendment 2) and COR's days "
+        "of docs/frozen_cor_days.md are replaced; every other file and column is the vintage's own.\n"
         "Reproduce the corrected research with HFD_PROCESSED pointing here.\n" + json.dumps(shas, indent=1) + "\n",
         encoding="utf-8")
 
     # 3. what changed
     print(f"spin-off days: {spin['replaced']} replaced, missing {spin['set_missing'] or 'none'}, "
-          f"not in the panel {spin['not_in_panel'] or 'none'}")
+          f"not in the panel {spin['not_in_panel'] or 'none'}; checked: " + "; ".join(checked_days(feed)))
     print(f"COR days: {cor['replaced']} replaced, missing {cor['set_missing'] or 'none'}, "
           f"not in the panel {cor['not_in_panel'] or 'none'}")
     for c in LOCAL:

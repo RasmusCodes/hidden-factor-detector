@@ -1,14 +1,37 @@
-"""Spin-off days (docs/spinoff_days.md, rule spinoff-days-v1 with Amendment 1): detection, selection,
-reasons, the local values file and the replacement in the panel. Synthetic data only."""
+"""Spin-off days (docs/spinoff_days.md, rule spinoff-days-v1 with Amendments 1 and 2): detection,
+selection, reasons, the local values files, the check against listed terms (mocked HTTP) and the
+replacement in the panel. Synthetic data only: no keys, no network."""
+import json
 import re
 
 import numpy as np
 import pandas as pd
+import pytest
 
+from hfd import adjcheck as AC
+from hfd import alpaca as AL
 from hfd import sources as S
 from hfd import spinoffs as SP
 
 DAYS = S.nyse_days("2020-03-02", "2020-03-09")          # Mon 2 .. Mon 9 March 2020
+KEY, SECRET = "PKFAKEKEYID0003", "fAkEsEcReT-spinoff-tests"
+
+
+class Resp:
+    def __init__(self, payload, status=200):
+        self.status_code, self._payload, self.headers, self.text = status, payload, {}, json.dumps(payload)
+
+    def json(self):
+        return self._payload
+
+
+class Session:
+    def __init__(self, responses):
+        self.responses, self.calls = list(responses), []
+
+    def get(self, url, params=None, headers=None, timeout=None):
+        self.calls.append({"url": url, "params": dict(params or {})})
+        return self.responses.pop(0)
 
 
 def test_one_day_returns_never_span_a_missing_bar():
@@ -110,9 +133,72 @@ def test_values_file_round_trip_and_feed_guard(tmp_path):
     Y, P, A, OC, d = frames()
     cand = SP.detect(Y, P, A, OC, window=(DAYS[0], DAYS[-1]))
     SP.save_values(tmp_path, "iex", cand[cand["replace"]])
-    v = SP.load_values(tmp_path, "iex")
+    v = SP.load_alpaca(tmp_path, "iex")
     assert np.isclose(v[(d, "SPIN")], 0.0125) and len(v) == 2
-    assert SP.load_values(tmp_path, "sip") is None and SP.load_values(tmp_path, None) is None
+    assert SP.load_alpaca(tmp_path, "sip") is None and SP.load_alpaca(tmp_path, None) is None
+    # Amendment 2: Alpaca's values alone are not what the build uses; the days stay missing until checked
+    assert SP.load_values(tmp_path, "iex") is None
+
+
+def bar(day, close):
+    return {"t": f"{day}T04:00:00Z", "o": close, "h": close, "l": close, "c": close, "v": 100}
+
+
+def parent_bars(t):
+    # previous raw close 100 on 2026-03-31; on 2026-04-01 the price falls 30% as the spin-off goes ex
+    return Resp({"bars": {t: [bar(d, c) for d, c in (("2026-03-30", 101.0), ("2026-03-31", 100.0), ("2026-04-01", 70.0))]}})
+
+
+def spin_record(src, new):
+    return {"id": f"s-{src}-{new}", "source_symbol": src, "new_symbol": new, "ex_date": "2026-04-01",
+            "new_rate": 0.5, "source_rate": 1, "process_date": "2026-04-03"}
+
+
+def test_amendment_2_checks_each_day_against_its_listed_terms(tmp_path):
+    """Each parent distributes half a share of a new company that closes at 60 on 2026-04-01: the
+    listed-terms return is -0.30 + 0.5 * 60 / 100 = 0. AAA's stored Alpaca value is 5 points off it, BBB's
+    half a point; CCC has no spin-off listed that day; DDD has no Alpaca value."""
+    ex = pd.Timestamp("2026-04-01")
+    days = (("2026-04-01", "AAA", "r"), ("2026-04-01", "BBB", "r"), ("2026-04-01", "CCC", "r"), ("2026-04-01", "DDD", "r"))
+    alpaca = pd.DataFrame({"date": [ex] * 3, "ticker": ["AAA", "BBB", "CCC"], "alpaca": [0.05, 0.005, 0.05]})
+    SP.save_values(tmp_path, "iex", alpaca)
+    responses = []
+    for t, new in (("AAA", "NEW.A"), ("BBB", "NEW.B")):
+        responses += [parent_bars(t), parent_bars(t), Resp({"corporate_actions": {"spin_offs": [spin_record(t, new)]}}),
+                      Resp({"bars": {new: [bar("2026-04-01", 60.0)]}})]
+    responses += [parent_bars("CCC"), parent_bars("CCC"), Resp({"corporate_actions": {}})]
+    s = Session(responses)
+    client = AL.Client((KEY, SECRET), "iex", session=s, sleep=lambda x: None, clock=lambda: 0.0)
+    out, info = SP.check_days(client, SP.load_alpaca(tmp_path, "iex"), days)
+
+    by = out.set_index("ticker")
+    assert by.at["AAA", "kind"] == AC.SPIN_OFF_TERMS and by.at["AAA", "handling"] == AC.REPLACED
+    assert by.at["AAA", "value"] == pytest.approx(0.0) and by.at["AAA", "reason"] == "spin-off of NEW-A"
+    assert by.at["BBB", "kind"] == SP.WITHIN and by.at["BBB", "handling"] == SP.KEPT and by.at["BBB", "value"] == 0.005
+    assert by.at["CCC", "kind"] == SP.NOT_SPIN and by.at["CCC", "reason"] == AC.UNLISTED and np.isnan(by.at["CCC", "value"])
+    assert by.at["DDD", "kind"] == SP.NO_ALPACA and by.at["DDD", "handling"] == AC.SET_MISSING
+    assert (info["replaced"], info["kept"], info["set_missing"], info["calls"]) == (1, 1, 2, 11) and len(s.calls) == 11
+    assert info["days"][0] == f"2026-04-01 AAA: {AC.SPIN_OFF_TERMS}; spin-off of NEW-A (replaced)"
+    text = json.dumps(info)
+    assert "0.05" not in text and "0.005" not in text and KEY not in text and SECRET not in text
+    # the parent's bars as of the rule's date, the new company's close as of the ex-date
+    adj = [(c["params"].get("adjustment"), c["params"].get("asof")) for c in s.calls[:4]]
+    assert adj == [("split", SP.ASOF), ("raw", SP.ASOF), (None, None), ("raw", "2026-04-01")]
+    assert s.calls[3]["params"]["symbols"] == "NEW.A"
+
+    # the build: the checked values, the unadjusted Yahoo value never
+    SP.save_checked(tmp_path, "iex", out)
+    tr = pd.DataFrame(-0.30, index=pd.DatetimeIndex(["2026-03-31", "2026-04-01"]), columns=["AAA", "BBB", "CCC", "DDD"])
+    panel, done = SP.apply(tr, SP.load_values(tmp_path, "iex"), days)
+    assert panel.at[ex, "AAA"] == pytest.approx(0.0) and panel.at[ex, "BBB"] == 0.005
+    assert np.isnan(panel.at[ex, "CCC"]) and np.isnan(panel.at[ex, "DDD"])
+    assert done["replaced"] == 2 and done["set_missing"] == ["CCC 2026-04-01", "DDD 2026-04-01"]
+    # a day checked with another Alpaca value than the one stored now is set missing until checked again
+    SP.save_values(tmp_path, "iex", alpaca.assign(alpaca=[0.06, 0.005, 0.05]))
+    v = SP.load_values(tmp_path, "iex")
+    assert (ex, "AAA") not in v.index and v[(ex, "BBB")] == 0.005
+    panel, done = SP.apply(tr, v, days)
+    assert np.isnan(panel.at[ex, "AAA"]) and done["set_missing"][0] == "AAA 2026-04-01"
 
 
 def test_apply_puts_alpaca_values_on_listed_days_or_sets_them_missing():
