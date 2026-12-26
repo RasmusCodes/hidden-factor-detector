@@ -18,7 +18,8 @@ build does with a flagged day. It was written on 2026-12-26, before the check wa
 data after 2026-11-12, and its thresholds are not changed after that data is seen. The tolerances were
 set on Alpaca data up to 2026-11-12 only ("Calibration" below). Rule id:
 `alpaca-adjustment-check-v1`. Code: `hfd.adjcheck`. Addendum 1 (2026-12-26, at the end) extends the
-check to the joiners' history before 2026-11-13.
+check to the joiners' history before 2026-11-13. Addendum 2 (2026-12-26, at the end) checks the size of
+applied spin-offs.
 
 ## What is checked
 
@@ -69,23 +70,25 @@ the name shows no adjustment (`|D|` under **0.1%**).
 | Kind | Condition | In the build |
 |---|---|---|
 | adjustment larger than the listed dividends | `D - E` ≥ 0.25 points, `E` above 0 | replaced by `(1 + r_split)(1 + E) - 1` |
-| adjustment with no dividend listed | `|D|` ≥ 0.25 points, `E` = 0 | replaced by `r_split` |
+| adjustment with no dividend listed | `\|D\|` ≥ 0.25 points, `E` = 0 | replaced by `r_split` |
 | adjustment smaller than the listed dividends | `E - D` ≥ 0.25 points | replaced by `(1 + r_split)(1 + E) - 1` |
-| listed spin-off not applied | a spin-off listed for the day, `|D|` under 0.1% | set missing |
+| listed spin-off not applied | a spin-off listed for the day, `\|D\|` under 0.1% | set missing |
 
 - One of the first three kinds on a day with a listed split, reverse split or stock dividend is set
   missing instead: nothing tells which of the two adjusted series has the split right.
 - The replacement uses Alpaca's own split-adjusted bars and listed records. The value keeps the feed's
   provenance.
 - A flagged spin-off day is set missing, not replaced. Its value would need the new company's price,
-  which the check does not download.
+  which the check does not download. (Addendum 2 downloads that price to check applied spin-offs. A
+  spin-off that was not applied is still set missing.)
 - A flag's reason names the dropped records of that day, if any. For example: same dividend listed
   under two CUSIPs; same dividend listed twice; special dividend listed again as ordinary; another
   security's dividend.
 
 **Not checked, value kept** (counted in the log):
 
-- a day with a listed spin-off and an adjustment of 0.1% or more, whose size is not checked;
+- a day with a listed spin-off and an adjustment of 0.1% or more, whose size is not checked (Addendum 2
+  checks it);
 - a listed split and a listed dividend on the same day: `C` may be in pre- or post-split units;
 - a dividend day without a previous raw close;
 - a day without a split-adjusted return.
@@ -191,7 +194,7 @@ for the same names over that span.
   variable dividends look the same in the records.
 - **Spin-offs that Alpaca neither lists nor applies pass:** MRK 2021-06-03 and IBM 2021-11-04 in the
   comparison, where `D = E = 0`.
-- **The size of an applied spin-off adjustment is not checked.**
+- **The size of an applied spin-off adjustment is not checked.** Addendum 2 adds this check.
 - **A ticker that changed hands passes** when Alpaca lists no rename for it.
 - **Errors under 0.25 points pass,** for example a doubled dividend of a stock that yields under 0.25%
   a quarter.
@@ -200,7 +203,7 @@ for the same names over that span.
   the replacement carries it. In the calibration, the replacement was never further from Yahoo, except
   on COR's days where Yahoo shares the error.
 - **The window is 2026-11-13 onward.** The joiners' Alpaca history before that (LNG, RKT, ROIV and SN,
-  spliced from 2016-01-04) is not checked, and neither was it in the calibration.
+  spliced from 2016-01-04) is not checked, and neither was it in the calibration. Addendum 1 adds it.
 - **`P` is IEX's last trade, not the official close.** The calibration shows the effect is negligible.
 - **A refresh re-downloads only the last 10 sessions.** If Alpaca later corrects an older day, the store
   keeps the old value. The check keeps flagging and replacing it as long as the records disagree with
@@ -260,3 +263,108 @@ covered it from its first day to its last. Otherwise it is held back, as uncheck
 
 **Limits.** Nothing before Alpaca's IEX history (mid-2020) is spliced or checked. The limits above apply
 to this history too.
+
+## Addendum 2 (2026-12-26): the size of applied spin-offs
+
+This addendum amends the rule. It was written on 2026-12-26, after the first run found IP 2026-12-07,
+the spin-off of SMDS, and before it was run on any data. The first run counted that day as a listed
+spin-off with an adjustment, whose size the rule did not check. Outside the rule, the same day, IP's
+return was compared with the return its listed terms give, and the gap was above the threshold set
+below. So the threshold was chosen knowing that IP's day would be flagged. It is not fitted to IP: it is
+the 1% gap that `spinoff-days-v1` already uses for spin-off days (`docs/spinoff_days.md`). The
+calibration uses Alpaca data up to 2026-11-12 only.
+
+**What is checked.** Every applied spin-off day in both spans: a spin-off of the name is listed for
+the day, and `|D|` is 0.1% or more. A listed spin-off that was not applied keeps the handling in the
+table above (set missing).
+
+**The listed-terms return.** `h = r_split + V / P`.
+
+- `V` is the value distributed per share. For each new company listed for the day, it is the company's
+  raw close on the ex-date times its share ratio, new shares per parent share (`new_rate /
+  source_rate`). The close comes from `adjustment=raw` bars of the configured feed, with `asof` = the
+  ex-date, so the symbol is read as it was listed then. The day's cash dividends, after the cleaning
+  above, are added.
+- `P` is the previous session's raw close, as in `E`.
+- On a day without a split, `h` equals the holding return, `(close + V) / P - 1`
+  (`hfd.spinoffs.holding_return`). This is the value `scripts/find_spinoff_days.py` checks every
+  listed spin-off against (`docs/spinoff_days.md`).
+- `r_split` stands in for the parent's raw move, so a raw ex-date close that disagrees with the
+  split-adjusted bars does not enter `h`. In the calibration, one did disagree: HON 2026-06-29,
+  downloaded with `asof` = the ex-date.
+- A spin-off listed more than once with the same new company and terms counts once.
+
+**Flags.**
+
+| Kind | Condition | In the build |
+|---|---|---|
+| spin-off adjustment off its listed terms | `r_all` and `h` 1 percentage point or more apart | replaced by `h` |
+| applied spin-off that cannot be valued | `h` cannot be computed | set missing |
+
+- `h` cannot be computed when no new company is listed, when a share ratio is missing, or when one new
+  company is listed with different terms. It also cannot be computed when a new company has no close
+  on the feed on the ex-date, when the previous raw close is missing or not above `V`, or when a split,
+  reverse split or stock dividend is listed for the same day.
+- A day that cannot be valued is set missing, like an unapplied spin-off: its value cannot be
+  confirmed.
+- The reason names the new companies, a spin-off listed twice, and why a day cannot be valued.
+- A day with a gap under 1 point keeps Alpaca's value.
+
+**What the gap measures.** It has two parts:
+
+- **Size:** Alpaca values the new shares at a price it does not publish; `h` values them at the
+  ex-date close.
+- **Booking:** an adjusted series divides the close by the previous close less the distribution, while
+  `h` adds the distribution to the close. For the same distribution, the two differ by about `s × r`:
+  `s = V / P` is the distribution's share of the previous close, and `r` is the day's adjusted return.
+  For an ordinary dividend that is negligible. For a spin-off of a large part of the company, on a day
+  the stock moves, it is not.
+
+A flagged day takes the listed-terms return, whichever part made the gap. The replacement could instead
+keep Alpaca's booking with the listed size, `(1 + r_split)(1 + V / (P - V)) - 1`. The addendum uses
+the value the spin-off comparison checks against.
+
+**Calibration (Alpaca data up to 2026-11-12 only).** The table of `scripts/find_spinoff_days.py`
+(2026-12-24) lists 31 spin-offs of panel names from 2016-01-04 to 2026-11-12, with Alpaca's returns
+and listed terms. That table valued each record, so it counted a spin-off listed twice twice. Recomputed
+as this addendum computes it:
+
+- 29 have Alpaca returns. 5 were not applied: v1 flags them. 24 were applied.
+- 1 of the 24 cannot be valued: LEN 2025-01-21, the spin-off of MRP, which has no IEX close on the
+  listed ex-date.
+- Of the 23 valued, 13 have a gap of 1 point or more: DTE 2021-07-01, LH 2023-07-03, DHR 2023-10-02,
+  FLEX 2024-01-03, MMM 2024-04-01, J 2024-09-30, WDC 2025-02-24, FTV 2025-06-30, BDX 2026-02-10,
+  APTV 2026-04-01, FDX 2026-06-01, HON 2026-06-29 and SKYD 2026-10-14. The largest are WDC's and
+  FTV's.
+- The median gap is 1.2 points. At 0.5 points, 15 of the 23 would be flagged; at 2 points, 8; at 3
+  points, 5.
+- The size part has a median of 1.5 points and the booking part 0.7 points, at most 2.9. On BDX
+  2026-02-10 and FLEX 2024-01-03, most of the gap is booking.
+- 9 spin-offs are listed twice: GE 2019-02-25, PFE 2020-11-17, EXC 2022-02-02, GE 2023-01-04,
+  DHR 2023-10-02, MMM 2024-04-01, GE 2024-04-02, DD 2025-11-03 and BDX 2026-02-10. Alpaca's adjustment
+  counts each once, and so does the check.
+- None of these days is in the check's spans: they are before 2026-11-13 and none is a joiner's.
+  Nothing in the build changes for them.
+
+So at 1 point, 14 of the 24 applied spin-offs of 2020-2026 would have been flagged: 13 off their listed
+terms and one that cannot be valued. Alpaca's spin-off days usually differ from the listed-terms return
+by a point or more.
+
+**Log and manifest.** Dates, tickers, kinds and counts only:
+
+- The log adds the number of applied spin-off days valued. Duplicated spin-off records are counted
+  with the dropped records. The new flags are listed like the others: date, ticker, kind, reason,
+  handling.
+- The flags file keeps `E = V / (P - V)` and the value `h`. It stays local.
+- The manifest lists the flagged days as before and names the addenda of the check it applied.
+
+**When it runs.** In every weekly check from now on, over the same two spans. It adds one bar request
+per spin-off ex-date in the spans.
+
+**Limits.**
+
+- The new company's close on the ex-date is IEX's last trade, not the official close.
+- A spin-off that Alpaca neither lists nor applies still passes, as above.
+- The frozen panel's spin-off days before 2026-11-13 are not changed. They keep statarb's
+  open-to-close booking, Yahoo's adjusted value, or, for APTV 2026-04-01 and SKYD 2026-10-14, Alpaca's
+  value (`spinoff-days-v1`). APTV and SKYD are among the 13 days above.

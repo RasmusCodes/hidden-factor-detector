@@ -150,10 +150,11 @@ def test_check_flags_each_kind_and_computes_the_replacement():
     r_all.at[d, "DDD"] = (1.001) * (1 + E + 0.002) - 1                 # inside the tolerance
     r_all.at[d, "GGG"] = 0.5                                           # split and dividend: not checked
     r_all.at[d, "HHH"] = (1.001) * (1 + E) - 1                         # Saturday ex-date, applied on Monday
-    r_all.loc["2026-11-17", "FFF"] = (1.001) * 1.2 - 1                 # spin-off adjusted: size not checked
+    r_all.loc["2026-11-17", "FFF"] = (1.001) * 1.2 - 1                 # spin-off adjusted, within a point of
+    new_close = {("FFF2", pd.Timestamp("2026-11-17")): 40.0}           # its listed terms (Addendum 2)
     r_all.at[pd.Timestamp("2026-11-18"), "III"] = (1.001) * 1.01 - 1   # flag on a split day: set missing
     r_split.at[d, "JJJ"] = np.nan                                      # no split-adjusted return
-    flags, info = AC.check(r_all, r_split, prev, frames_for_check())
+    flags, info = AC.check(r_all, r_split, prev, frames_for_check(), new_close=new_close)
     got = {(r.ticker, str(r.date.date())): r for r in flags.itertuples()}
     assert set(got) == {("AAA", "2026-11-16"), ("BBB", "2026-11-16"), ("CCC", "2026-11-16"), ("EEE", "2026-11-17"),
                         ("III", "2026-11-18")}
@@ -162,8 +163,8 @@ def test_check_flags_each_kind_and_computes_the_replacement():
     assert got[("CCC", "2026-11-16")].kind == AC.SMALLER and got[("CCC", "2026-11-16")].handling == AC.REPLACED
     assert got[("EEE", "2026-11-17")].kind == AC.SPIN_UNAPPLIED and got[("EEE", "2026-11-17")].handling == AC.SET_MISSING
     assert got[("III", "2026-11-18")].handling == AC.SET_MISSING and np.isnan(got[("III", "2026-11-18")].value)
-    assert info["not_checked"] == {AC.NC_SPLIT: 1, AC.NC_SPIN: 1, AC.NC_BAR: 1}
-    assert info["dividend_days"] == 4                                  # AAA, CCC, DDD, HHH
+    assert info["not_checked"] == {AC.NC_SPLIT: 1, AC.NC_BAR: 1}
+    assert info["dividend_days"] == 4 and info["spinoff_days"] == 1    # AAA, CCC, DDD, HHH; FFF
 
 
 def test_the_tolerance_is_a_quarter_point():
@@ -175,6 +176,61 @@ def test_the_tolerance_is_a_quarter_point():
         r_all.at[pd.Timestamp("2026-11-16"), "AAA"] = 0.01 + extra
         flags, _ = AC.check(r_all, r_split, prev, fr)
         assert (len(flags) == 1) is flagged
+
+
+# ---- applied spin-offs (Addendum 2) ------------------------------------------------------------------
+
+EX = pd.Timestamp("2026-11-17")
+
+
+def spin_on(rate=0.5, source=1, rid=None, new="NEW", src="AAA", ex="2026-11-17"):
+    return {"kind": "spin_offs", "id": rid or f"s-{src}-{new}-{ex}", "source_symbol": src, "new_symbol": new,
+            "ex_date": ex, "new_rate": rate, "source_rate": source}
+
+
+def spin_check(gap, recs, close=60.0, more=()):
+    """AAA's previous raw close is 100. On 2026-11-17 its price falls 30% as it distributes half a share
+    of NEW, which closes at 60: the listed-terms return is -0.30 + 0.5 * 60 / 100 = 0. Alpaca's
+    all-adjusted return that day is that plus `gap`."""
+    r_split = pd.DataFrame(0.0, index=DAYS, columns=["AAA"])
+    r_split.at[EX, "AAA"] = -0.30
+    prev = pd.DataFrame(100.0, index=DAYS, columns=["AAA"])
+    r_all = r_split.copy()
+    r_all.at[EX, "AAA"] = gap
+    closes = {("NEW", EX): close} if close is not None else {}
+    return AC.check(r_all, r_split, prev, AC.records_frames(list(recs) + list(more)), new_close=closes)
+
+
+def test_an_applied_spin_off_a_point_off_its_listed_terms_takes_the_listed_terms_return():
+    flags, info = spin_check(AC.SPIN_TOL * 0.98, [spin_on()])
+    assert flags.empty and info["spinoff_days"] == 1 and info["name_days"] == 5
+    flags, info = spin_check(-AC.SPIN_TOL * 1.02, [spin_on()])
+    r = flags.iloc[0]
+    assert (r.kind, r.reason, r.handling) == (AC.SPIN_OFF_TERMS, "spin-off of NEW", AC.REPLACED)
+    assert r.value == pytest.approx(0.0) and r.E == pytest.approx(30.0 / 70.0)
+
+
+def test_a_spin_off_listed_twice_counts_once_with_its_share_ratio_and_the_days_cash():
+    recs = [spin_on(rate=1, source=2, rid="a"), spin_on(rate=1, source=2, rid="b"),     # listed twice
+            div("AAA", "2026-11-17", 1.0)]                                                # and a dividend that day
+    flags, info = spin_check(0.03, recs)                    # listed terms: -0.30 + (30 + 1) / 100 = 0.01
+    r = flags.iloc[0]
+    assert r.kind == AC.SPIN_OFF_TERMS and r.value == pytest.approx(0.01)
+    assert r.reason == f"spin-off of NEW; {AC.WHY_SPIN_TWICE}" and info["records_dropped"] == {AC.WHY_SPIN_TWICE: 1}
+
+
+@pytest.mark.parametrize("recs, close, more, why", [
+    ([spin_on()], None, [], "no close of NEW on the ex-date"),
+    ([spin_on(rate=None)], 60.0, [], "no share ratio listed for NEW"),
+    ([spin_on(rid="a"), spin_on(rate=0.6, rid="b")], 60.0, [], "different terms listed for NEW"),
+    ([spin_on()], 60.0, [split("AAA", "2026-11-17")], AC.NV_SPLIT),
+    ([spin_on(new=None)], 60.0, [], AC.NV_NEW),
+])
+def test_an_applied_spin_off_that_cannot_be_valued_is_set_missing(recs, close, more, why):
+    flags, info = spin_check(0.0, recs, close=close, more=more)
+    r = flags.iloc[0]
+    assert (r.kind, r.handling) == (AC.SPIN_NO_VALUE, AC.SET_MISSING) and np.isnan(r.value)
+    assert r.reason.endswith(why) and info["spinoff_days"] == 0 and len(flags) == 1
 
 
 def test_describe_and_apply_never_show_values():
@@ -353,3 +409,30 @@ def test_refresh_also_checks_a_joiners_history_from_its_first_trading_day(tmp_pa
     out, info = AC.apply(cut, AC.load_flags(tmp_path, "iex"), AC.read_log(tmp_path), "iex")
     assert info["joiners_covered"] == ["SN"] and out.at[pd.Timestamp("2023-08-02"), "SN"] == pytest.approx(0.0)
     assert np.isnan(out.at[pd.Timestamp("2023-07-28"), "SN"]) and out.at[pd.Timestamp("2023-08-01"), "SN"] == 0.02
+
+
+def test_refresh_values_a_spin_off_from_the_new_companys_close_on_the_ex_date(tmp_path):
+    (tmp_path / AL.result_file("iex")).write_text(json.dumps(passed_result()))
+    ix = pd.DatetimeIndex(["2026-11-13", "2026-11-16", "2026-11-17"])
+    # AAA distributes half a share of NEW.A (close 60) on 2026-11-17 and falls from 100 to 70: the
+    # listed-terms return is 0, while Alpaca's adjusted return says 5%
+    AL.save_returns(tmp_path, pd.DataFrame({"AAA": [0.01, 100.0 / 101.0 - 1, 0.05]}, index=ix), "iex")
+    days = ["2026-11-12", "2026-11-13", "2026-11-16", "2026-11-17"]
+    bars = {"bars": {"AAA": [bar(d, c) for d, c in zip(days, [100.0, 101.0, 100.0, 70.0])]}}
+    actions = {"corporate_actions": {"spin_offs": [{**spin_on(new="NEW.A"), "process_date": "2026-11-20"}]}}
+    new = {"bars": {"NEW.A": [bar("2026-11-17", 60.0)]}}
+    s = Session([Resp(bars), Resp(bars), Resp(actions), Resp(new)])
+    now = datetime(2026, 11, 18, 23, 0, tzinfo=timezone.utc)
+    e = AC.refresh(tmp_path, env=KEYS_ENV, reg=lambda n: None, session=s, now=now, log=lambda m: None)
+    assert e["status"] == "checked" and e["spinoff_days"] == 1 and e["name_days"] == 3
+    assert e["flagged_days"] == [f"2026-11-17 AAA: {AC.SPIN_OFF_TERMS}; spin-off of NEW-A (replaced)"]
+    p = s.calls[3]["params"]
+    assert (p["adjustment"], p["asof"], p["symbols"]) == ("raw", "2026-11-17", "NEW.A")
+    assert p["start"].startswith("2026-11-17") and len(s.calls) == 4
+    assert AC.load_flags(tmp_path, "iex")["value"].iloc[0] == pytest.approx(0.0)
+    text = (tmp_path / AL.LOG_FILE).read_text(encoding="utf-8")
+    assert KEY not in text and SECRET not in text and "0.05" not in text
+    # the build: the flagged day takes the listed-terms return
+    cut, _ = AL.listing_cut(AL.load_returns(tmp_path, "iex"))
+    out, info = AC.apply(cut, AC.load_flags(tmp_path, "iex"), AC.read_log(tmp_path), "iex")
+    assert out.at[pd.Timestamp("2026-11-17"), "AAA"] == pytest.approx(0.0) and info["check_addendum"] == AC.ADDENDUM

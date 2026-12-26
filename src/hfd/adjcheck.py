@@ -14,15 +14,26 @@ every stored Alpaca day after 2026-11-12 against what Alpaca itself lists:
 C sums the day's cash dividends after clean_dividends() has dropped duplicate records and other
 securities' records. A day is flagged when |D - E| >= TOL, or when a listed spin-off shows no
 adjustment (|D| < SPIN_MIN). In the build (apply), a flagged dividend day takes the value of Alpaca's
-own split-adjusted bars and cleaned records, (1 + r_split) (1 + E) - 1; a flagged spin-off day, or a
-flagged day with a listed split, is set missing. Alpaca days after the last day the check covered stay
-out of the build until a later check covers them. The store itself is never changed: the build applies
-the latest check's flags.
+own split-adjusted bars and cleaned records, (1 + r_split) (1 + E) - 1; a listed spin-off that was not
+applied, or a flagged dividend day with a listed split, is set missing. Alpaca days after the last day
+the check covered stay out of the build until a later check covers them. The store itself is never
+changed: the build applies the latest check's flags.
 
 Addendum 1 (2026-12-26) widens the scope to the joiners' history before 2026-11-13 (names without Yahoo
 data, whose history the splice takes from Alpaca): run() checks it as a second span, after the listing
 cut of hfd.alpaca.listing_cut, and apply() uses a joiner's history only when the latest successful check
 covered it from its first day.
+
+Addendum 2 (2026-12-26) checks the size of an applied spin-off (|D| >= SPIN_MIN) against its listed
+terms. The listed-terms return is h = r_split + V / P: V is the value distributed per share, each new
+company's raw close on the ex-date times its share ratio (new_rate / source_rate) plus the day's cleaned
+cash dividends, and P the previous raw close. On a day without a split, h is the holding return of
+hfd.spinoffs.holding_return. A day with |r_all - h| >= SPIN_TOL is flagged and takes h. A day whose
+listed-terms return cannot be computed (spin_value: no share ratio, no close of a new company on the
+ex-date, different terms listed for one new company; or no usable previous raw close, or a listed split
+that day) is flagged and set missing, as an unapplied spin-off is. A spin-off listed twice with the
+same terms counts once. check_span downloads the new companies' raw closes (new_closes), one request per
+ex-date with asof = that day.
 
 Only the free plan's endpoints are used (bars with adjustment=split and raw, corporate actions), with
 the same keys as the download (hfd.alpaca); the keys never reach the log or the flags file. The flags
@@ -44,9 +55,11 @@ from . import sources as S
 from .overlap import check_feed
 
 RULE_ID = "alpaca-adjustment-check-v1"
-ADDENDUM = "Addendum 1 (2026-12-26): the joiners' history before 2026-11-13, from their first trading days"
+ADDENDUM = ("Addenda 1 and 2 (2026-12-26): the joiners' history before 2026-11-13, from their first trading "
+            "days; the size of applied spin-offs, against their listed terms")
 TOL = 0.0025                # |D - E| of at least 0.25 percentage points
 SPIN_MIN = 0.001            # a listed spin-off with |D| under 0.1% was not applied
+SPIN_TOL = 0.01             # Addendum 2: |r_all - h| of at least 1 percentage point (spinoff-days-v1's gap)
 REGULAR_DAYS = 400          # an ordinary dividend within this many days before marks a regular payer
 AHEAD_DAYS = 120            # the actions endpoint filters on the process date (up to 68 days after the
                             # ex-date in 2020-2026): records are asked for up to 120 days past the last day
@@ -59,8 +72,9 @@ LARGER = "adjustment larger than the listed dividends"
 UNLISTED = "adjustment with no dividend listed"
 SMALLER = "adjustment smaller than the listed dividends"
 SPIN_UNAPPLIED = "listed spin-off not applied"
+SPIN_OFF_TERMS = "spin-off adjustment off its listed terms"
+SPIN_NO_VALUE = "applied spin-off that cannot be valued"
 REPLACED, SET_MISSING = "replaced", "set missing"
-NC_SPIN = "listed spin-off, adjusted (its size is not checked)"
 NC_SPLIT = "listed split and dividend on the same day"
 NC_PREV = "no previous raw close"
 NC_BAR = "no split-adjusted return"
@@ -68,6 +82,13 @@ WHY_CUSIP = "same dividend listed under two CUSIPs"
 WHY_TWICE = "same dividend listed twice"
 WHY_SPECIAL = "special dividend listed again as ordinary"
 WHY_OTHER = "another security's dividend (listed under {t} before {o} became {t})"
+WHY_SPIN_TWICE = "same spin-off listed twice"
+NV_NEW = "no new company listed"
+NV_RATE = "no share ratio listed for {n}"
+NV_TERMS = "different terms listed for {n}"
+NV_CLOSE = "no close of {n} on the ex-date"
+NV_PREV = "no usable previous raw close"
+NV_SPLIT = "listed split the same day"
 NOT_RUN = ("Alpaca days after 2026-11-12 are held back until the adjustment check has covered them, and so is "
            "the joiners' history before 2026-11-13 (docs/alpaca_adjustment_check.md)")
 NOTHING = "nothing to check: no Alpaca returns stored after 2026-11-12 and no joiner's history"
@@ -94,8 +115,9 @@ def _day(s) -> pd.Timestamp:
 def records_frames(records) -> dict[str, pd.DataFrame]:
     """Typed frames from corporate-action records (dicts with 'kind', the response's list name), with
     symbols in the panel's form: dividends (id, symbol, cusip, ex_date, rate, special, process_date),
-    renames (old, new, old_cusip, new_cusip, date), spinoffs (symbol, new_symbol, ex_date, rate) and
-    splits (symbol, ex_date, kind). A record listed twice (same id) counts once."""
+    renames (old, new, old_cusip, new_cusip, date), spinoffs (symbol, new_symbol, ex_date, rate: new
+    shares, source_rate: parent shares) and splits (symbol, ex_date, kind). A record listed twice (same
+    id) counts once."""
     div, ren, spin, spl, seen = [], [], [], [], set()
     for r in records:
         k, rid = r.get("kind"), r.get("id")
@@ -113,7 +135,8 @@ def records_frames(records) -> dict[str, pd.DataFrame]:
                         "date": _day(r.get("process_date"))})
         elif k == "spin_offs":
             spin.append({"symbol": _sym(r.get("source_symbol")), "new_symbol": _sym(r.get("new_symbol")),
-                         "ex_date": _day(r.get("ex_date")), "rate": r.get("new_rate")})
+                         "ex_date": _day(r.get("ex_date")), "rate": r.get("new_rate"),
+                         "source_rate": r.get("source_rate")})
         elif k in SPLIT_KINDS:
             spl.append({"symbol": _sym(r.get("symbol") or r.get("old_symbol")),
                         "ex_date": _day(r.get("ex_date") or r.get("effective_date")), "kind": k})
@@ -128,7 +151,8 @@ def records_frames(records) -> dict[str, pd.DataFrame]:
     d["rate"], d["special"] = d["rate"].astype(float), d["special"].astype(bool)
     return {"dividends": d.dropna(subset=["symbol", "ex_date"]).reset_index(drop=True),
             "renames": frame(ren, ["old", "new", "old_cusip", "new_cusip", "date"], ["date"]).dropna(subset=["old", "new", "date"]),
-            "spinoffs": frame(spin, ["symbol", "new_symbol", "ex_date", "rate"], ["ex_date"]).dropna(subset=["symbol", "ex_date"]),
+            "spinoffs": frame(spin, ["symbol", "new_symbol", "ex_date", "rate", "source_rate"],
+                              ["ex_date"]).dropna(subset=["symbol", "ex_date"]),
             "splits": frame(spl, ["symbol", "ex_date", "kind"], ["ex_date"]).dropna(subset=["symbol", "ex_date"])}
 
 
@@ -224,15 +248,53 @@ def _on_day(days: pd.DatetimeIndex, ts) -> pd.Timestamp | None:
     return days[days.searchsorted(ts)]
 
 
+def _positive(x) -> float | None:
+    try:
+        v = float(x)
+    except (TypeError, ValueError):
+        return None
+    return round(v, 10) if np.isfinite(v) and v > 0 else None
+
+
+def spin_value(rows: pd.DataFrame, day: pd.Timestamp, new_close: dict) -> tuple[float, list[str], list[str], int]:
+    """Addendum 2: the value one parent share distributes on `day` by its spin-off records `rows`: each
+    new company's close on the day (new_close[(symbol, day)]) times new_rate / source_rate (a missing or
+    non-positive source_rate counts as 1, as in scripts/find_spinoff_days.py). A new company listed more
+    than once with the same terms counts once. Returns the value, the new companies, the reasons the
+    value cannot be computed (empty when it can) and the number of records counted once."""
+    value, news, why, dups = 0.0, [], [], 0
+    for new, g in rows.groupby(rows["new_symbol"].fillna(""), sort=True):
+        if not new:
+            why.append(NV_NEW)
+            continue
+        news.append(new)
+        terms = {(_positive(r), _positive(s) or 1.0) for r, s in zip(g["rate"], g["source_rate"])}
+        if len(terms) > 1:
+            why.append(NV_TERMS.format(n=new))
+            continue
+        dups += len(g) - 1
+        rate, src = next(iter(terms))
+        close = new_close.get((new, day), np.nan)
+        if rate is None:
+            why.append(NV_RATE.format(n=new))
+        elif not (np.isfinite(close) and close > 0):
+            why.append(NV_CLOSE.format(n=new))
+        else:
+            value += rate / src * float(close)
+    return value, news, why, dups
+
+
 def check(r_all: pd.DataFrame, r_split: pd.DataFrame, prev_raw: pd.DataFrame, frames: dict,
-          regular_days: int = REGULAR_DAYS) -> tuple[pd.DataFrame, dict]:
+          regular_days: int = REGULAR_DAYS, new_close: dict | None = None) -> tuple[pd.DataFrame, dict]:
     """The flags (FLAG_COLS) for every name and day of r_all, the window checked, and the counts of what
     was checked or not. r_split and prev_raw: Alpaca's split-adjusted returns and raw previous closes,
-    on r_all's days and names."""
+    on r_all's days and names. new_close: the new companies' raw closes on their ex-dates,
+    {(symbol, day): close} (Addendum 2; without it no applied spin-off can be valued)."""
     days = pd.DatetimeIndex(r_all.index)
     div, ren, spin, spl = (frames[k] for k in ("dividends", "renames", "spinoffs", "splits"))
+    new_close = new_close or {}
     rows, notc, why_n = [], Counter(), Counter()
-    n_days = n_div = 0
+    n_days = n_div = n_spin = 0
     for T in r_all.columns:
         a = r_all[T]
         p = r_split[T] if T in r_split.columns else pd.Series(np.nan, index=days)
@@ -249,7 +311,12 @@ def check(r_all: pd.DataFrame, r_split: pd.DataFrame, prev_raw: pd.DataFrame, fr
             if d is not None:
                 why.setdefault(d, set()).add(w)
                 why_n[w.split(" (")[0]] += 1
-        spin_days = {_on_day(days, t) for t in spin.loc[spin["symbol"] == T, "ex_date"]} - {None}
+        mine = spin[spin["symbol"] == T]
+        spin_rows: dict = {}
+        for i, t in zip(mine.index, mine["ex_date"]):
+            d = _on_day(days, t)
+            if d is not None:
+                spin_rows.setdefault(d, []).append(i)
         split_days = {_on_day(days, t) for t in spl.loc[spl["symbol"] == T, "ex_date"]} - {None}
         for d in days[a.notna().to_numpy()]:
             av, pv = float(a[d]), float(p.get(d, np.nan))
@@ -258,13 +325,32 @@ def check(r_all: pd.DataFrame, r_split: pd.DataFrame, prev_raw: pd.DataFrame, fr
                 continue
             D = (1.0 + av) / (1.0 + pv) - 1.0
             base = {"date": d, "ticker": T, "D": D, "r_all": av, "r_split": pv}
-            if d in spin_days:
+            if d in spin_rows:
+                n_days += 1
                 if abs(D) < SPIN_MIN:
-                    n_days += 1
                     rows.append({**base, "kind": SPIN_UNAPPLIED, "reason": "", "E": np.nan, "value": np.nan,
                                  "handling": SET_MISSING})
-                else:
-                    notc[NC_SPIN] += 1
+                    continue
+                # Addendum 2: an applied spin-off against its listed terms
+                value, news, why_not, dups = spin_value(mine.loc[spin_rows[d]], d, new_close)
+                if dups:
+                    why_n[WHY_SPIN_TWICE] += dups
+                if d in split_days:
+                    why_not.append(NV_SPLIT)
+                V, P = value + cash.get(d, 0.0), float(pc.get(d, np.nan))
+                if not why_not and not (np.isfinite(P) and P > V):
+                    why_not.append(NV_PREV)
+                reason = "; ".join(x for x in (f"spin-off of {', '.join(news)}" if news else "",
+                                               WHY_SPIN_TWICE if dups else "", *why_not) if x)
+                if why_not:
+                    rows.append({**base, "kind": SPIN_NO_VALUE, "reason": reason, "E": np.nan, "value": np.nan,
+                                 "handling": SET_MISSING})
+                    continue
+                n_spin += 1
+                h = pv + V / P
+                if abs(av - h) >= SPIN_TOL:
+                    rows.append({**base, "kind": SPIN_OFF_TERMS, "reason": reason, "E": V / (P - V), "value": h,
+                                 "handling": REPLACED})
                 continue
             C = cash.get(d, 0.0)
             E = 0.0
@@ -288,7 +374,7 @@ def check(r_all: pd.DataFrame, r_split: pd.DataFrame, prev_raw: pd.DataFrame, fr
     flags = pd.DataFrame(rows, columns=FLAG_COLS)
     flags = flags.sort_values(["date", "ticker"]).reset_index(drop=True)
     info = {"names": int(r_all.shape[1]), "name_days": int(n_days), "dividend_days": int(n_div),
-            "not_checked": dict(notc), "records_dropped": dict(why_n)}
+            "spinoff_days": int(n_spin), "not_checked": dict(notc), "records_dropped": dict(why_n)}
     return flags, info
 
 
@@ -364,8 +450,8 @@ def apply(alp: pd.DataFrame, flags: pd.DataFrame | None, log_entry: dict | None,
             n_miss += 1
         reason = f"; {r.reason}" if isinstance(r.reason, str) and r.reason else ""
         done.append(f"{d.date()} {r.ticker}: {r.kind}{reason} ({REPLACED if r.handling == REPLACED else SET_MISSING})")
-    info.update(status="applied", checked_utc=last.get("run_utc"), window=last.get("window"),
-                checked_through=str(through.date()), joiners_window=last.get("joiners_window"),
+    info.update(status="applied", checked_utc=last.get("run_utc"), check_addendum=last.get("addendum"),
+                window=last.get("window"), checked_through=str(through.date()), joiners_window=last.get("joiners_window"),
                 joiners_covered=covered, joiner_returns_held_back=n_j, flags=len(done), replaced=n_rep,
                 set_missing=n_miss,
                 held_back_days=int(len(alp.loc[through + pd.Timedelta(days=1):].dropna(how="all"))), days=done)
@@ -419,10 +505,30 @@ def write_log(folder: Path, entry: dict) -> None:
     p.write_text(json.dumps(old, indent=1, sort_keys=True), encoding="utf-8")
 
 
+def new_closes(client: AL.Client, spin: pd.DataFrame, names, days) -> dict:
+    """Addendum 2: the raw closes of the new companies of the names' listed spin-offs on their ex-dates
+    (the session on or after each, among `days`), {(new symbol, day): close}. One request per ex-date,
+    with asof = that day, so a symbol is read as it was listed then."""
+    days, names = pd.DatetimeIndex(days), set(names)
+    want: dict = {}
+    for sym, new, ex in zip(spin["symbol"], spin["new_symbol"], spin["ex_date"]):
+        d = _on_day(days, ex) if len(days) else None
+        if sym in names and d is not None and isinstance(new, str) and new:
+            want.setdefault(d, set()).add(new)
+    out: dict = {}
+    for d, syms in sorted(want.items()):
+        b = client.bars(sorted(syms), d, d, adjustment="raw", asof=d)
+        for s, t, c in zip(b["symbol"], b["date"], b["close"]):
+            if pd.Timestamp(t) == d and np.isfinite(c):
+                out[(s, d)] = float(c)
+    return out
+
+
 def check_span(client: AL.Client, frame: pd.DataFrame, asof: pd.Timestamp) -> tuple[pd.DataFrame, dict, int]:
     """Flags for the returns in `frame` (days x names): split-adjusted and raw bars of its names over its
     days, and their corporate actions with process dates from HISTORY_DAYS before the first day to
-    AHEAD_DAYS after the last, plus those of the old symbols of renames into them."""
+    AHEAD_DAYS after the last, plus those of the old symbols of renames into them; then the raw closes
+    of the new companies of their listed spin-offs on the ex-dates (Addendum 2)."""
     names = list(frame.columns)
     lo, hi = frame.index.min(), frame.index.max()
     start = lo - pd.Timedelta(days=LEAD_DAYS)
@@ -437,7 +543,8 @@ def check_span(client: AL.Client, frame: pd.DataFrame, asof: pd.Timestamp) -> tu
     olds = sorted(set(ren.loc[ren["new"].isin(names) & (ren["old"] != ren["new"]), "old"]) - set(names))
     if olds:
         recs = recs + client.action_records(olds, a_lo, a_hi)
-    flags, info = check(frame, r_split, prev, records_frames(recs))
+    fr = records_frames(recs)
+    flags, info = check(frame, r_split, prev, fr, new_close=new_closes(client, fr["spinoffs"], names, frame.index))
     return flags, info, len(recs)
 
 
@@ -480,7 +587,8 @@ def run(client: AL.Client, folder: Path, now: datetime | None = None, log=print)
         nc.update(i["not_checked"])
         dropped.update(i["records_dropped"])
     info = {"names": len(set(after.columns) | set(joiners)), "name_days": sum(i["name_days"] for i in infos),
-            "dividend_days": sum(i["dividend_days"] for i in infos), "not_checked": dict(nc),
+            "dividend_days": sum(i["dividend_days"] for i in infos),
+            "spinoff_days": sum(i["spinoff_days"] for i in infos), "not_checked": dict(nc),
             "records_dropped": dict(dropped)}
     save_flags(folder, client.feed, flags)
     lines = describe(flags)
@@ -530,8 +638,8 @@ def refresh(folder: Path, env=None, reg=AL.user_env, session=None, now=None, log
     return entry
 
 
-__all__ = ["RULE_ID", "ADDENDUM", "TOL", "SPIN_MIN", "REGULAR_DAYS", "AHEAD_DAYS", "HISTORY_DAYS", "LEAD_DAYS",
-           "CHECK_FROM", "LOG_KEY", "LARGER", "UNLISTED", "SMALLER", "SPIN_UNAPPLIED", "REPLACED", "SET_MISSING",
-           "FLAG_COLS", "flags_file", "records_frames", "clean_dividends", "previous_close", "check", "describe",
-           "covered_joiners", "apply", "save_flags", "load_flags", "read_log", "write_log", "check_span", "run",
-           "refresh"]
+__all__ = ["RULE_ID", "ADDENDUM", "TOL", "SPIN_MIN", "SPIN_TOL", "REGULAR_DAYS", "AHEAD_DAYS", "HISTORY_DAYS",
+           "LEAD_DAYS", "CHECK_FROM", "LOG_KEY", "LARGER", "UNLISTED", "SMALLER", "SPIN_UNAPPLIED", "SPIN_OFF_TERMS",
+           "SPIN_NO_VALUE", "REPLACED", "SET_MISSING", "FLAG_COLS", "flags_file", "records_frames", "clean_dividends",
+           "previous_close", "spin_value", "check", "describe", "covered_joiners", "apply", "save_flags", "load_flags",
+           "read_log", "write_log", "new_closes", "check_span", "run", "refresh"]
