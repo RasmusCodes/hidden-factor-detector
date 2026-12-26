@@ -30,7 +30,7 @@ python -m venv .venv
 .venv\Scripts\activate            # Windows; source .venv/bin/activate elsewhere
 pip install -r requirements.txt
 pip install --no-deps -e .
-python -m pytest                   # 146 tests, about 2 minutes
+python -m pytest                   # 161 tests, about 2 minutes
 python -u scripts/refresh_data.py  # download the public data and build the factor library
 streamlit run app/dashboard.py --server.port 8897
 ```
@@ -90,6 +90,32 @@ stored data, and the feed never changes by itself. The IEX test passed on 2026-1
 these series with Alpaca's IEX feed. Without the keys, or under a feed whose test has not passed, the
 refresh still runs: these series stay at their last date, and the manifest, the dashboard and
 `logs/refresh.log` say why.
+
+Every Alpaca day after 2026-11-12 also passes a weekly adjustment check, step 3 of the refresh
+([docs/alpaca_adjustment_check.md](docs/alpaca_adjustment_check.md)). It compares the dividend or
+spin-off in Alpaca's adjusted prices with the ones Alpaca lists for that day, after dropping duplicate
+records and records of another security that held the ticker before.
+
+- A day off by 0.25 percentage points or more takes a value rebuilt from Alpaca's split-adjusted bars
+  and listed dividends; on a split day it is set missing.
+- A listed spin-off that Alpaca did not apply is set missing.
+- Days the check has not covered yet stay out of the build.
+
+On Alpaca's data from mid-2020 to 2026-11-12 the check flags 105 days, each an error of a known kind.
+They include 20 of the 21 error days that the Yahoo comparison had found (FRT, XEL, TDG, WTW, DOC and
+PFE among them). The first run, over 2026-11-13 to 2026-12-24, flagged none
+([docs/alpaca_adjustment_check_result_iex.md](docs/alpaca_adjustment_check_result_iex.md)).
+
+What it cannot catch (the rule note lists every limit):
+
+- a spurious dividend record that Alpaca applies as listed (LMT 2021-03-09);
+- a spin-off that Alpaca neither lists nor applies;
+- the size of an applied spin-off;
+- errors under 0.25 points;
+- anything before 2026-11-13, including the joiners' Alpaca history.
+
+The weekly log and the manifest list flagged days by date, ticker and kind; their Alpaca values stay in
+a local file.
 
 OIL is the EIA Cushing spot price, the same series as OIL_EIA. The Yahoo front-month futures series it
 used to be was retired on 2026-12-16: EIA stopped publishing futures prices after 2024-04-05, and Yahoo
@@ -197,11 +223,11 @@ scripts/build_data.py` rebuilds `data/processed` from the downloaded files witho
 src/hfd/      engine (linalg, pca, nfactors, rotation, subspace, robust, fa, bayes_fa, dfm,
               regression, stats) and portfolio layer (io, factors, exposures, dynamics, qp,
               construction, backtest, shocks, research, paths); data layer (sources, membership,
-              frozen, alpaca, overlap, spinoffs, build)
+              frozen, alpaca, overlap, spinoffs, adjcheck, build)
 app/          Streamlit dashboard and Plotly chart builders
 web/          static web terminal (JavaScript engine port, SVG charts, public-data bundle, parity test)
 scripts/      data refresh and build, proxy test, experiments, analysis, figures, web export
-tests/        146 tests (engine checked against numpy / scipy / scikit-learn / statsmodels; parsers and
+tests/        161 tests (engine checked against numpy / scipy / scikit-learn / statsmodels; parsers and
               downloads tested offline with mocked responses, no keys needed)
 reports/      pre-registration, experiment reports, figures
 samples/      public sample data (Ken French industries)

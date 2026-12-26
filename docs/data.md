@@ -74,6 +74,37 @@ Whenever the keys are missing, or under a feed whose test has not passed, the se
 date and the manifest says why. Alpaca prices are stored in `data/raw/local/alpaca` and never committed
 or published.
 
+**The adjustment check.** Alpaca's returns come from bars with `adjustment=all`, and the comparison
+with Yahoo found days where that adjustment is wrong, for example:
+
+- a dividend counted twice (FRT, XEL, TDG) or far too large (WTW);
+- another security's dividends applied after a ticker changed hands (DOC);
+- a listed spin-off left out (PFE).
+
+So every Alpaca day after 2026-11-12 is checked each week, in step 3 of the refresh, under rule
+`alpaca-adjustment-check-v1` ([alpaca_adjustment_check.md](alpaca_adjustment_check.md), `hfd.adjcheck`).
+
+- **The test:** the distribution in Alpaca's adjustment, `D = (1 + r_all) / (1 + r_split) - 1`, must
+  match the listed cash dividends, `E = C / (P - C)`, within 0.25 percentage points. `C` is the day's
+  listed cash per share and `P` the previous raw close. The listed records are cleaned first:
+  duplicates and another security's records are dropped. A listed spin-off must show an adjustment.
+- **A flagged dividend day** takes `(1 + r_split)(1 + E) - 1`.
+- **A flagged spin-off day,** or a flag on a split day, is set missing.
+- **Unchecked days:** days after the last day a successful check covered are held back from the build.
+- **Records:** the weekly log (`fetch_log.json`, key `alpaca_adjustment_check`) and the manifest
+  (`alpaca` / `adjustment_check`) list flagged days by date, ticker, kind and reason. Their values stay
+  in the local flags file.
+- **Calibration** on Alpaca data from 2020-07-28 to 2026-11-12 gave 105 flags. All are explained
+  errors: dividends counted twice or far too large, other securities' dividends at DOC, BNY and COR,
+  and five listed spin-offs not applied. The check flagged 20 of the comparison's 21 error days.
+- **The first run,** 2026-11-13 to 2026-12-24, flagged none
+  ([alpaca_adjustment_check_result_iex.md](alpaca_adjustment_check_result_iex.md)).
+- **Limits:**
+  - a spurious record that Alpaca applies as listed (LMT 2021-03-09) passes;
+  - so does a spin-off that Alpaca neither lists nor applies, and an error under 0.25 points;
+  - the size of an applied spin-off is not checked;
+  - days before 2026-11-13, including the joiners' Alpaca history, are not checked.
+
 The WTI front-month futures series (Yahoo CL=F, contagion-lab cache) that OIL used to be was retired on
 2026-12-16: EIA stopped publishing NYMEX futures prices after 2024-04-05, and Yahoo disallows scripts,
 so no allowed source continues it. OIL is now the EIA Cushing spot price (the same series as OIL_EIA,
