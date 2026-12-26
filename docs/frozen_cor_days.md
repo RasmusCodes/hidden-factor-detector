@@ -60,3 +60,20 @@ dividend listed (the price return, with `E` = 0), with the panel's closes instea
 - Only COR is corrected. Before mid-2020 Yahoo's records cannot be checked against Alpaca, so the same
   kind of error in another ticker before then would not have been found by the calibration.
 - The correction trusts Yahoo's closes on these days, as on every other day of the panel.
+
+## Result, 2026-12-26
+
+- **Script.** `scripts/fix_frozen_cor.py` ran on 2026-12-26 after this note was committed (`2959481`).
+  Every check passed, and it wrote the 12 values.
+- **Cross-check.** On the six days inside Alpaca's history, the corrected value and Alpaca's
+  split-adjusted return differ by at most 0.18 percentage points. That is inside the overlap test's
+  50 bp tolerance for ordinary days.
+- **Applied.** The build of 2026-12-26 and the copy `research-2026-11-28-corrected-2026-12-26` replace
+  all 12 days and set none missing. G:Health Care changes on those days, and no other factor does: no
+  theme basket holds COR.
+- **Reruns.** C1's verdict is unchanged, and so is every number shown in its report and in
+  `reports/REPORT.md` at the precision shown. The web bundle changes from its fourth decimal on:
+  `reports/REPORT.md`, "Corrections", lists each value. The
+  public-proxy tests give the same values. The overlap test's back-history check B1 stays at 0.018 pp.
+  Alpaca's dividend-adjusted series carries the same CoreSite dividends (above), so the fix widens
+  COR's own B1 difference, but it does not move the median.

@@ -87,6 +87,53 @@ number, old -> new:
   corrected construction: lowest correlation 0.998049 (was 0.998051), bar 0.995
   ([result](../docs/alpaca_overlap_result_iex.md)).
 
+**2026-12-26.** A third error in the local stock panel was found after publication and fixed. Yahoo's
+dividend records for COR (Cencora) also held the dividends of CoreSite Realty, which used the ticker
+until the end of 2021. So the panel added a CoreSite dividend to Cencora's return on 12 days from
+2019-03-28 to 2021-12-01; the adjustment check's calibration had found six of them. Those days now
+carry Cencora's own price return, under rule `frozen-cor-dividends-v1`, committed before it was applied
+([frozen_cor_days.md](../docs/frozen_cor_days.md), tested in `tests/test_frozenfix.py`). Like the
+corrections of 2026-12-24, it touches C1 only. C1 was rerun on a new corrected copy,
+`research-2026-11-28-corrected-2026-12-26`, which holds both corrections; the copy of 2026-12-24 is kept.
+
+- **Unchanged:** the C1 verdict (not supported), and every number on this page, in the C1 report and
+  on the web page at the precision shown ([details](C1_ai_factor_case.md#correction-2026-12-26)).
+- **Public-proxy tests:** rerun, every value unchanged (no basket or proxy holds COR).
+- **Overlap test, B1:** recomputed from the stored bars with the 12 days corrected; it stays at 0.018 pp
+  and still holds. The test's 2026 window holds no COR day. This is a check, not a new test.
+- **Weekly build:** it applies the same 12 days. It feeds only the local dashboard, not the reports or
+  the web bundle.
+
+What changes is in the web bundle (`web/data/bundle.js`), which stores six decimals. Every changed
+value, old -> new:
+
+| C1 placebo window, 2017-2019 | Old | New |
+|---|---|---|
+| corr(AI_INFRA, RPC1 / RPC2 / RPC3) | -0.291619 / 0.092915 / -0.100540 | -0.291558 / 0.092890 / -0.100543 |
+| corr(POWER, RPC1 / RPC2 / RPC3) | -0.109209 / -0.136411 / -0.088353 | -0.109218 / -0.136496 / -0.088443 |
+| corr(SEMIS, RPC1 / RPC2 / RPC3) | -0.454807 / 0.448849 / 0.131292 | -0.454858 / 0.448898 / 0.131255 |
+
+| C1 timeline, window ending | Largest abs. corr, old | New |
+|---|---|---|
+| 2019-04-04 | 0.340474 | 0.340547 |
+| 2019-07-05 | 0.381884 | 0.381963 |
+| 2019-10-03 | 0.400878 | 0.400758 |
+| 2020-01-03 | 0.310365 | 0.310308 |
+| 2020-04-03 | 0.254307 | 0.254314 |
+| 2020-07-06 | 0.295800 | 0.295592 |
+| 2020-10-02 | 0.269315 | 0.269130 |
+| 2021-01-04 | 0.224517 | 0.224477 |
+| 2021-04-06 | 0.227247 | 0.227285 |
+| 2021-07-06 | 0.448953 | 0.448825 |
+| 2021-10-04 | 0.425954 | 0.426595 |
+| 2022-01-03 | 0.452845 | 0.452666 |
+| 2022-04-04 | 0.457216 | 0.457030 |
+| 2022-07-06 | 0.510088 | 0.509943 |
+| 2022-10-04 | 0.507925 | 0.507791 |
+
+In the window ending 2021-01-04, the count of residual components above the Marchenko-Pastur edge
+moves from 17 to 16. The range across all windows stays 13-17.
+
 ## Not done / limitations
 
 - Stock-level work ends 2024-12 (no CRSP after that); the S&P 500 only (large caps).

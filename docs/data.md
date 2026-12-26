@@ -50,7 +50,7 @@ regular NYSE holidays (`hfd.sources.nyse_days`; unscheduled closures are not kno
 |---|---|---|---|
 | CRSP daily and monthly stock file, S&P 500 ever-members, point-in-time membership, delisting returns | WRDS (via the statarb project's build) | 1962-01 .. 2024-12 | E1-E5 (licensed) |
 | SPY, IWF, IWD (stored as log returns of the adjusted close; the build converts them to simple returns, exp(r) - 1) | Yahoo (contagion-lab cache), copied to `data/raw/local/yahoo_frozen`; then Alpaca | 1999/2000 .. 2026-11-12, then Alpaca | MKT_SPY, GROWTH, and SPY in every basket and sector factor |
-| S&P 500 current/recent members' daily total returns (simple; two unadjusted spin-off days replaced, [spinoff_days.md](spinoff_days.md)) | Yahoo (statarb free panel), copied to `data/raw/local/yahoo_frozen`; then Alpaca | 1995 .. 2026-11-12, then Alpaca | SEMIS, AI_INFRA, POWER, GICS sector factors, C1, local 20-stock sample |
+| S&P 500 current/recent members' daily total returns (simple; two unadjusted spin-off days replaced, [spinoff_days.md](spinoff_days.md); COR's 12 CoreSite dividend days replaced, [frozen_cor_days.md](frozen_cor_days.md)) | Yahoo (statarb free panel), copied to `data/raw/local/yahoo_frozen`; then Alpaca | 1995 .. 2026-11-12, then Alpaca | SEMIS, AI_INFRA, POWER, GICS sector factors, C1, local 20-stock sample |
 
 Every local factor is a daily simple return: MKT_SPY = SPY - RF, GROWTH = IWF - IWD, and each basket
 or GICS sector factor = the equal-weighted mean of its members' returns (on days with at least three
@@ -69,7 +69,9 @@ consolidated tape). Each feed has its own result and stored returns; the manifes
 data spliced in. The IEX test passed on 2026-12-24
 ([alpaca_overlap_result_iex.md](alpaca_overlap_result_iex.md)): since then the refresh continues both
 series with Alpaca's IEX feed. Days through 2026-11-12 stay Yahoo. Index joiners with no Yahoo data
-take Alpaca's history (from 2016 if the back-history check B1 holds, as it did, else from 2026-01-02).
+take Alpaca's history (from 2016 if the back-history check B1 holds, as it did, else from 2026-01-02),
+from their first trading day on and only once the adjustment check has covered it (Addendum 1, below).
+ROIV's bars before 2021-10-01 belong to the SPAC it merged with and are left out.
 Whenever the keys are missing, or under a feed whose test has not passed, the series stay at their last
 date and the manifest says why. Alpaca prices are stored in `data/raw/local/alpaca` and never committed
 or published.
@@ -99,11 +101,15 @@ So every Alpaca day after 2026-11-12 is checked each week, in step 3 of the refr
   and five listed spin-offs not applied. The check flagged 20 of the comparison's 21 error days.
 - **The first run,** 2026-11-13 to 2026-12-24, flagged none
   ([alpaca_adjustment_check_result_iex.md](alpaca_adjustment_check_result_iex.md)).
+- **Addendum 1** (2026-12-26) extends the check to the index joiners' history before 2026-11-13, from
+  each joiner's first trading day. Its first run flagged one day, RKT 2025-03-20, a special dividend
+  that Alpaca listed and applied twice; the day was replaced. ROIV's 161 returns from before Roivant
+  listed were left out.
 - **Limits:**
   - a spurious record that Alpaca applies as listed (LMT 2021-03-09) passes;
   - so does a spin-off that Alpaca neither lists nor applies, and an error under 0.25 points;
   - the size of an applied spin-off is not checked;
-  - days before 2026-11-13, including the joiners' Alpaca history, are not checked.
+  - days before 2026-11-13 are not checked, apart from the joiners' history.
 
 The WTI front-month futures series (Yahoo CL=F, contagion-lab cache) that OIL used to be was retired on
 2026-12-16: EIA stopped publishing NYMEX futures prices after 2024-04-05, and Yahoo disallows scripts,
@@ -141,6 +147,17 @@ on those days (Consumer Discretionary on 2026-04-01, Communication Services on 2
 panel value changes. C1 was rerun on the corrected copy (`reports/C1_ai_factor_case.md`, "Correction, 2026-12-24");
 E1-E5 do not use these series. The original vintage stays as it was, so the published runs can still be
 reproduced.
+
+**Correction, 2026-12-26.** The stock panel also gave COR (Cencora) the dividends of CoreSite Realty,
+which used the ticker until the end of 2021, on 12 days from 2019-03-28 to 2021-12-01
+([frozen_cor_days.md](frozen_cor_days.md)). `scripts/fix_frozen_cor.py` computes Cencora's own price
+return on those days from the Yahoo cache the panel was built from. The values stay local, in
+`data/raw/local/frozen_fixes/`. `scripts/correct_vintage.py` now writes
+`data/vintages/research-2026-11-28-corrected-2026-12-26`, with the corrections of 2026-12-24 and these 12
+days; the copy of 2026-12-24 is kept as it was. Against that copy, only the 12 COR values and
+G:Health Care on those days change. Against the original vintage, 14 panel values change: the two
+spin-off days and the 12 COR days. C1 was rerun on the new copy (`reports/C1_ai_factor_case.md`,
+"Correction, 2026-12-26"). The weekly build applies the same 12 days.
 
 What the first refresh (2026-12-14) changed against the vintage, on common dates:
 

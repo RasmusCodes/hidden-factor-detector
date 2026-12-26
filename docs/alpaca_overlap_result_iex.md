@@ -51,6 +51,17 @@ large-distribution days, removed from P6 either way): every correlation moved by
 the lowest is still G:Industrials (0.998049), and P6 still holds. This is a check, not a new test;
 the result above stands as run.
 
+**Recheck, 2026-12-26 (after this result).** Yahoo's records gave COR the dividends of CoreSite Realty
+on 12 days from 2019-03-28 to 2021-12-01. The frozen panel now carries Cencora's own price return on
+those days ([frozen_cor_days.md](frozen_cor_days.md)). None of them is in the test's 2026 window. B1 was
+recomputed from the stored bars: first as run, which reproduced 0.018 pp exactly, then with the 12 days
+corrected, which also gives 0.018 pp. So B1 still holds. This is a check, not a new test.
+
+Since Addendum 1 of the adjustment check (2026-12-26), a joiner's Alpaca history starts at its first
+trading day and enters the build only once the check has covered it. ROIV's bars before 2021-10-01
+belong to the SPAC it merged with and are left out
+([alpaca_adjustment_check_result_iex.md](alpaca_adjustment_check_result_iex.md)).
+
 ## Per-name tests
 
 502 stocks tested. Across them:

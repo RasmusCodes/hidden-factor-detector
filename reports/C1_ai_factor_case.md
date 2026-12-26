@@ -22,7 +22,7 @@ so **C1 is not supported**. The placebo part held (largest |corr| 0.29).
 
 Other baskets in the test window: POWER -0.30 / -0.53 / -0.50; SEMIS -0.53 / -0.10 / +0.30.
 
-The numbers on this page are from the corrected rerun of 2026-12-24 (see the correction at the end);
+The numbers on this page are from the corrected rerun of 2026-12-26 (see the corrections at the end);
 the verdict did not change.
 Market plus sectors explain a median 42% of a stock's daily variance in the test window (45% in
 the placebo window).
@@ -113,3 +113,26 @@ beta (0.27) and AI_INFRA beta (0.06). The largest change in the timeline is the 
 2020-04-03 (0.35 -> 0.25), inside the 0.12-0.40 range quoted for 2016-2020; the figure above is the
 corrected one. The sample portfolio's alpha, not quoted above, moved from 4.7% to 4.0% a year
 (t 1.82 -> 1.59).
+
+## Correction, 2026-12-26
+
+A third error in the stock panel was found after publication and fixed. Yahoo's dividend records for
+COR (Cencora) also held the dividends of CoreSite Realty, which used the ticker until the end of 2021.
+So the panel added a CoreSite dividend to Cencora's return on 12 days from 2019-03-28 to 2021-12-01.
+Those days now carry Cencora's own price return, under rule `frozen-cor-dividends-v1`, committed before
+it was applied (`docs/frozen_cor_days.md`). The case study was rerun on a new corrected copy,
+`data/vintages/research-2026-11-28-corrected-2026-12-26`, which holds both corrections.
+
+- **Scope.** Four of the 12 days fall in the placebo window. Rolling windows ending 2019-04-04 to
+  2022-10-04 hold at least one of them. The test window, the sample portfolio and the residual
+  components described above (all 2023 on) hold none and are unchanged.
+- **Verdict.** Unchanged: the test part fails (best |corr| 0.557) and the placebo part holds (0.29).
+- **This page.** No number changes at the precision shown, including the timeline ranges and the
+  13-17 count range. The figure above is redrawn from the rerun; its line moves by less than a pixel.
+- **Web bundle.** It stores six decimals, and 25 values change there:
+  - the nine placebo correlations, by less than 0.0001 each;
+  - the timeline's largest |corr| in 15 windows, by at most 0.0006 (0.4260 -> 0.4266 in the window
+    ending 2021-10-04);
+  - the count of components above the edge in the window ending 2021-01-04, from 17 to 16.
+
+  Every one of them, old -> new, is listed in [REPORT.md, "Corrections"](REPORT.md#corrections).
