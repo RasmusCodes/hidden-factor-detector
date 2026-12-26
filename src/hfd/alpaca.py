@@ -32,6 +32,9 @@ panel's convention (BRK-B, not BRK.B); overlap_result_<feed>.json the test resul
 records each refresh with its feed. Each refresh downloads the last 10 NYSE days again and records how
 much they moved. spinoff_returns_<feed>.parquet holds Alpaca's all-adjusted returns on the frozen
 panel's spin-off days (docs/spinoff_days.md, scripts/find_spinoff_days.py, hfd.spinoffs).
+adjustment_flags_<feed>.parquet holds the days the weekly adjustment check flagged, and fetch_log.json
+records each check under alpaca_adjustment_check (hfd.adjcheck, docs/alpaca_adjustment_check.md): the
+build uses Alpaca days after 2026-11-12 only once that check has covered them.
 """
 from __future__ import annotations
 
@@ -381,8 +384,31 @@ class Client:
         return (df.drop(columns="t").drop_duplicates(["symbol", "date"], keep="last")
                 .sort_values(["symbol", "date"]).reset_index(drop=True))
 
+    def action_records(self, symbols, start, end) -> list[dict]:
+        """Every corporate-action record of `symbols` (panel tickers) that /v1/corporate-actions lists
+        from `start` to `end`, all types, as the response's dicts with 'kind' added (the list name, e.g.
+        cash_dividends, name_changes). The endpoint's dates filter on the process date (for a dividend
+        about its payment date, up to 68 days after the ex-date in 2020-2026), not the ex-date. Used by
+        the adjustment check (hfd.adjcheck)."""
+        syms = sorted(dict.fromkeys(symbols))
+        out: list[dict] = []
+        for i in range(0, len(syms), self.batch):
+            base = {"symbols": ",".join(to_alpaca(s) for s in syms[i:i + self.batch]),
+                    "start": pd.Timestamp(start).date().isoformat(), "end": pd.Timestamp(end).date().isoformat(),
+                    "limit": 1000, "sort": "asc"}
+            token = None
+            while True:
+                js = self.get(base if token is None else {**base, "page_token": token}, url=ACTIONS_URL)
+                for kind, items in (js.get("corporate_actions") or {}).items():
+                    out.extend({**it, "kind": kind} for it in items or ())
+                token = js.get("next_page_token")
+                if not token:
+                    break
+        return out
+
     def corporate_actions(self, symbols, start, end, types=("spin_off", "cash_dividend")) -> pd.DataFrame:
-        """Corporate actions of `symbols` (panel tickers) with ex-dates from `start` to `end`, from
+        """Corporate actions of `symbols` (panel tickers) processed from `start` to `end` (the endpoint
+        filters on the process date, which follows the ex-date: see action_records), from
         /v1/corporate-actions: one row per action, columns type (the response's list name, e.g.
         spin_offs), symbol (panel ticker; a spin-off's parent), ex_date, new_symbol (a spin-off's new
         company), special (cash dividends), rate (cash per share, or new shares per spin-off) and

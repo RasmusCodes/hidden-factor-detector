@@ -12,7 +12,10 @@ contagion-lab's caches into data/raw/local/yahoo_frozen (hfd.frozen). Yahoo's ro
 scripts, so they end on 2026-11-12. Alpaca continues them from 2026-11-13 only after the overlap test
 of docs/alpaca_overlap_rule.md has passed for the configured feed (HFD_ALPACA_FEED: iex by default,
 sip with a full account; hfd.alpaca.splice); until then they stay frozen and the manifest says why. The
-manifest names the feed of the data spliced in. OIL is the EIA Cushing spot price: the Yahoo front-month
+manifest names the feed of the data spliced in. Alpaca days after 2026-11-12 enter only once the weekly
+adjustment check has covered them, with the days it flagged replaced or set missing (hfd.adjcheck,
+docs/alpaca_adjustment_check.md; the manifest lists them by date, ticker and kind under alpaca /
+adjustment_check). OIL is the EIA Cushing spot price: the Yahoo front-month
 futures series it used to be was retired on 2026-12-16 (EIA stopped publishing futures prices after
 2024-04-05).
 
@@ -35,6 +38,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from . import adjcheck
 from . import alpaca as AL
 from . import factors as fl
 from . import frozen, membership, spinoffs
@@ -260,7 +264,14 @@ def build(out: Path, raw: Path = PUBLIC_RAW, samples: Path | None = SAMPLES,
         # else missing
         tr, man["spinoff_days"] = spinoffs.apply(tr, spinoffs.load_values(alpaca_dir, feed))
         if feed is not None:
-            tr, etf, sp = AL.splice(tr, etf, AL.load_returns(alpaca_dir, feed), AL.load_result(alpaca_dir, feed), feed)
+            # Alpaca days after 2026-11-12 only once the adjustment check has covered them, its flagged
+            # days replaced or set missing (docs/alpaca_adjustment_check.md)
+            alp, chk = adjcheck.apply(AL.load_returns(alpaca_dir, feed), adjcheck.load_flags(alpaca_dir, feed),
+                                      adjcheck.read_log(alpaca_dir), feed)
+            tr, etf, sp = AL.splice(tr, etf, alp, AL.load_result(alpaca_dir, feed), feed)
+            sp["adjustment_check"] = chk
+            if sp["switched"] and chk.get("status") == "not run":
+                sp["reason"] = f"{sp['reason']}; {adjcheck.NOT_RUN}"
             if not sp["switched"] and alog.get("status") == "skipped" and alog.get("reason") == AL.NO_KEYS:
                 sp["reason"] = AL.NO_KEYS             # no keys: say that rather than "test not run"
         sp["feed_source"] = feed_src

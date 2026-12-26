@@ -16,13 +16,18 @@ Steps:
     joiners, SPY, IWF and IWD from that feed since the last stored day, plus the last 10 days again,
     into data/raw/local/alpaca. Otherwise nothing is downloaded: those series stay at their last date
     and data/raw/local/alpaca/fetch_log.json and the manifest say why.
- 3. Build into data/processed.new (hfd.build.build).
- 4. Check it against the current data/processed: no factor or output file lost, no end date moved
+ 3. The adjustment check (hfd.adjcheck, docs/alpaca_adjustment_check.md), under the same conditions:
+    every stored Alpaca day after 2026-11-12 is checked against the dividends and spin-offs Alpaca
+    lists; the flags go to data/raw/local/alpaca (local) and fetch_log.json. The build uses Alpaca days
+    after 2026-11-12 only once a check has covered them, with the flagged days replaced or set missing.
+    A failed check leaves the previous one in use.
+ 4. Build into data/processed.new (hfd.build.build).
+ 5. Check it against the current data/processed: no factor or output file lost, no end date moved
     backwards, no fewer industry rows. Revisions of past values are measured and recorded in the
     manifest, not refused (the French library revises history when it moves to a new CRSP vintage).
- 5. Swap it in; the previous build is kept as data/processed.prev.
- 6. Update the tracked sample samples/industries49_returns.csv (and the local 20-stock sample).
- 7. Re-export the web bundle (scripts/export_web.py): web/data/bundle.js and web/test/golden.json.
+ 6. Swap it in; the previous build is kept as data/processed.prev.
+ 7. Update the tracked sample samples/industries49_returns.csv (and the local 20-stock sample).
+ 8. Re-export the web bundle (scripts/export_web.py): web/data/bundle.js and web/test/golden.json.
 
 Publishing (git push, website) stays a separate, manual step. The published research results were
 computed on the frozen vintage data/vintages/research-2026-11-28, which a refresh never touches.
@@ -48,6 +53,7 @@ import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
+from hfd import adjcheck                             # noqa: E402
 from hfd import alpaca as AL                         # noqa: E402
 from hfd import frozen, membership                   # noqa: E402
 from hfd import sources as S                         # noqa: E402
@@ -214,6 +220,10 @@ def main() -> int:
                 alpaca_step()
             except Exception as exc:                   # the build goes on with the stored data
                 say(f"alpaca step failed ({type(exc).__name__}: {str(exc)[:200]}); stored Alpaca data unchanged")
+            try:                                       # step 3: the adjustment check of the stored Alpaca days
+                adjcheck.refresh(ALPACA_DIR, log=say)
+            except Exception as exc:                   # the build keeps using the previous check
+                say(f"adjustment check failed ({type(exc).__name__}: {str(exc)[:200]}); the previous check stays in use")
         if NEW.exists():
             shutil.rmtree(NEW)
         say("building into data/processed.new")
