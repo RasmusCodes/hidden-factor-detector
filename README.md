@@ -30,7 +30,7 @@ python -m venv .venv
 .venv\Scripts\activate            # Windows; source .venv/bin/activate elsewhere
 pip install -r requirements.txt
 pip install --no-deps -e .
-python -m pytest                   # 169 tests, about 2 minutes
+python -m pytest                   # 177 tests, about 2 minutes
 python -u scripts/refresh_data.py  # download the public data and build the factor library
 streamlit run app/dashboard.py --server.port 8897
 ```
@@ -99,6 +99,8 @@ records and records of another security that held the ticker before.
 - A day off by 0.25 percentage points or more takes a value rebuilt from Alpaca's split-adjusted bars
   and listed dividends; on a split day it is set missing.
 - A listed spin-off that Alpaca did not apply is set missing.
+- An applied spin-off 1 point or more from the return its listed terms give (each new company's close
+  on the ex-date times its share ratio) takes that return. One that cannot be valued is set missing.
 - Days the check has not covered yet stay out of the build.
 
 On Alpaca's data from mid-2020 to 2026-11-12 the check flags 105 days, each an error of a known kind.
@@ -111,12 +113,14 @@ Since Addendum 1 (2026-12-26), the check also covers the index joiners' Alpaca h
 checked. The first run flagged and replaced RKT 2025-03-20, a special dividend applied twice, and left
 out ROIV's bars from before Roivant listed (the SPAC's).
 
+Since Addendum 2 (2026-12-26), the check also tests the size of applied spin-offs. Its first run
+replaced IP 2026-12-07, the spin-off of SMDS.
+
 What it cannot catch (the rule note lists every limit):
 
 - a spurious dividend record that Alpaca applies as listed (LMT 2021-03-09);
 - a spin-off that Alpaca neither lists nor applies;
-- the size of an applied spin-off;
-- errors under 0.25 points;
+- errors under 0.25 points, or under 1 point on an applied spin-off's day;
 - anything before 2026-11-13 other than the joiners' history.
 
 The weekly log and the manifest list flagged days by date, ticker and kind; their Alpaca values stay in
@@ -234,7 +238,7 @@ src/hfd/      engine (linalg, pca, nfactors, rotation, subspace, robust, fa, bay
 app/          Streamlit dashboard and Plotly chart builders
 web/          static web terminal (JavaScript engine port, SVG charts, public-data bundle, parity test)
 scripts/      data refresh and build, proxy test, experiments, analysis, figures, web export
-tests/        169 tests (engine checked against numpy / scipy / scikit-learn / statsmodels; parsers and
+tests/        177 tests (engine checked against numpy / scipy / scikit-learn / statsmodels; parsers and
               downloads tested offline with mocked responses, no keys needed)
 reports/      pre-registration, experiment reports, figures
 samples/      public sample data (Ken French industries)

@@ -89,9 +89,13 @@ So every Alpaca day after 2026-11-12 is checked each week, in step 3 of the refr
 - **The test:** the distribution in Alpaca's adjustment, `D = (1 + r_all) / (1 + r_split) - 1`, must
   match the listed cash dividends, `E = C / (P - C)`, within 0.25 percentage points. `C` is the day's
   listed cash per share and `P` the previous raw close. The listed records are cleaned first:
-  duplicates and another security's records are dropped. A listed spin-off must show an adjustment.
+  duplicates and another security's records are dropped. A listed spin-off must show an adjustment,
+  and since Addendum 2 an applied one must come within 1 point of the return its listed terms give.
 - **A flagged dividend day** takes `(1 + r_split)(1 + E) - 1`.
-- **A flagged spin-off day,** or a flag on a split day, is set missing.
+- **A listed spin-off that was not applied,** or a flag on a split day, is set missing.
+- **An applied spin-off off its listed terms** takes the listed-terms return, `r_split + V / P`: `V`
+  is each new company's close on the ex-date times its share ratio, plus the day's cash. A day that
+  cannot be valued is set missing.
 - **Unchecked days:** days after the last day a successful check covered are held back from the build.
 - **Records:** the weekly log (`fetch_log.json`, key `alpaca_adjustment_check`) and the manifest
   (`alpaca` / `adjustment_check`) list flagged days by date, ticker, kind and reason. Their values stay
@@ -105,10 +109,12 @@ So every Alpaca day after 2026-11-12 is checked each week, in step 3 of the refr
   each joiner's first trading day. Its first run flagged one day, RKT 2025-03-20, a special dividend
   that Alpaca listed and applied twice; the day was replaced. ROIV's 161 returns from before Roivant
   listed were left out.
+- **Addendum 2** (2026-12-26) tests the size of applied spin-offs against their listed terms. Its first
+  run flagged one day, IP 2026-12-07, the spin-off of SMDS; the day takes the listed-terms return.
 - **Limits:**
   - a spurious record that Alpaca applies as listed (LMT 2021-03-09) passes;
-  - so does a spin-off that Alpaca neither lists nor applies, and an error under 0.25 points;
-  - the size of an applied spin-off is not checked;
+  - so does a spin-off that Alpaca neither lists nor applies, an error under 0.25 points, and on an
+    applied spin-off's day an error under 1 point;
   - days before 2026-11-13 are not checked, apart from the joiners' history.
 
 The WTI front-month futures series (Yahoo CL=F, contagion-lab cache) that OIL used to be was retired on

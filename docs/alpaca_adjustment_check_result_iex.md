@@ -19,7 +19,8 @@ endpoints.
   the run. The endpoint listed them, and Alpaca's bars already carried them: Alpaca applies a dividend
   from its ex-date, before the dividend is processed.
 - **Not checked, value kept:** IP 2026-12-07, the spin-off of SMDS. Alpaca applied an adjustment. The
-  size of an applied spin-off adjustment is outside the rule ("Limits" in the rule note).
+  size of an applied spin-off adjustment is outside the rule ("Limits" in the rule note). Addendum 2
+  checks it (at the end).
 - **Also in the window:**
   - SNDK's split of 2026-11-20 came with no dividend, so the day was checked like any other. It was
     not flagged.
@@ -44,7 +45,8 @@ No published number changes:
 
 The check runs every week as step 3 of `scripts/refresh_data.py`, in the task "hfd data refresh"; the
 next run is on 2026-12-31. Each run checks the whole span from 2026-11-13 again, and since Addendum 1
-also the joiners' history (below). Flagged days, if any, are listed in
+also the joiners' history (below). Since Addendum 2 it also values each applied spin-off from its
+listed terms. Flagged days, if any, are listed in
 `data/raw/local/alpaca/fetch_log.json` and in the manifest, by date, ticker, kind and reason.
 
 ## Addendum 1: the joiners' history, run of 2026-12-26
@@ -67,7 +69,7 @@ as a second span, the Alpaca history of the four index joiners before 2026-11-13
   The day takes the rule's value for a flagged dividend day, rebuilt from the split-adjusted bars and
   the dividend counted once.
 - **The window from 2026-11-13** still has no flagged day. IP 2026-12-07 is again not checked and keeps
-  Alpaca's value, as above.
+  Alpaca's value, as above, until Addendum 2 (below).
 - **First trading days.** RKT's and SN's first stored returns are on the session after their first
   trading day, whose close is their first. LNG listed long before its stored history starts. So only
   ROIV loses returns.
@@ -81,3 +83,29 @@ What changes:
   G:Health Care on ROIV's days, G:Financials on 2025-03-20.
 - No published number changes. The reports use the research vintage and its corrected copies, which
   never hold the joiners, and the web bundle uses no stock data.
+
+## Addendum 2: applied spin-offs, run of 2026-12-26
+
+Addendum 2 ([rule note](alpaca_adjustment_check.md), at the end) was committed in `3be743d` before this
+run. The run was on 2026-12-26 with the same keys and endpoints, over both spans above.
+
+| | |
+|---|---|
+| Spans | 2026-11-13 to 2026-12-24, and the joiners' history to 2026-11-12, as above |
+| Name-days checked | 19,954: the 19,953 above, plus IP 2026-12-07, which is now checked |
+| Applied spin-offs valued from their listed terms | one: IP 2026-12-07, the spin-off of SMDS |
+| Days not checked | none |
+| Requests | 24: one more than above, for SMDS's close on the ex-date |
+| **Flagged days** | **two: RKT 2025-03-20, as above, and IP 2026-12-07** |
+
+- **IP 2026-12-07.** International Paper's spin-off of SMDS. Alpaca's return that day is 1 point or
+  more from the return its listed terms give, so the day takes the listed-terms return.
+- **The joiners' history** holds no listed spin-off.
+
+What changes:
+
+- IP 2026-12-07 is replaced in the weekly build's stock panel. Through it, the day reaches one sector
+  factor there, G:Materials. A build before the run and one after it differ on that day only, in IP
+  and G:Materials.
+- No published number changes. The reports use the research vintage and its corrected copies, which
+  end on 2026-11-12. The web bundle exported after the run is identical to the published one.
