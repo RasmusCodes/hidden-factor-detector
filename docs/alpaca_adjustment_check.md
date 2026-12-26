@@ -17,7 +17,8 @@ This note fixes a weekly check for such days among the Alpaca days after 2026-11
 build does with a flagged day. It was written on 2026-12-26, before the check was run on any Alpaca
 data after 2026-11-12, and its thresholds are not changed after that data is seen. The tolerances were
 set on Alpaca data up to 2026-11-12 only ("Calibration" below). Rule id:
-`alpaca-adjustment-check-v1`. Code: `hfd.adjcheck`.
+`alpaca-adjustment-check-v1`. Code: `hfd.adjcheck`. Addendum 1 (2026-12-26, at the end) extends the
+check to the joiners' history before 2026-11-13.
 
 ## What is checked
 
@@ -207,3 +208,55 @@ for the same names over that span.
 
 The first run, on 2026-11-13 through the latest stored day, is recorded in
 `docs/alpaca_adjustment_check_result_iex.md`.
+
+## Addendum 1 (2026-12-26): the joiners' history before 2026-11-13
+
+This addendum was written on 2026-12-26, after the first run and before the check was run on any of
+this history. Of that history, only the stored dates were looked at, to find the first trading days
+below; no return was. The calibration did not cover it (see "Limits").
+
+**Why.** LNG, RKT, ROIV and SN have no Yahoo data: they joined the S&P 500 after 2026-11-12. The splice
+takes their history from Alpaca from 2016-01-04 (`docs/alpaca_overlap_rule.md`, B1). On the IEX feed
+that history starts in mid-2020 at the earliest. Until now, the check covered only their days after
+2026-11-12. Two kinds of error can sit in this history:
+
+- the adjustment errors this note is about;
+- bars from before the current company listed, which belong to an earlier holder of the ticker or to a
+  company it merged with.
+
+**First trading days.** A joiner's history counts from the first session after the current company's
+first trading day under its ticker. Bars before that day are left out of the build; the store keeps
+them. The recorded days are in `hfd.alpaca.LISTED`:
+
+| Ticker | Company | First trading day | Source |
+|---|---|---|---|
+| LNG | Cheniere Energy | before 2016 | traded as LNG throughout |
+| RKT | Rocket Companies | 2020-08-06 | its IPO on the NYSE ([Fortune](https://fortune.com/2020/08/06/rocket-companies-ipo-rkt-stock-shares-quicken-loans-rocket-mortgage-dan-gilbert-initial-public-offering-ticker-stock-market/)); RockTenn's RKT ended in 2015 |
+| ROIV | Roivant Sciences | 2021-10-01 | Nasdaq, after its merger with Montes Archimedes Acquisition Corp closed on 2021-09-30 ([Roivant's 10-K](https://www.sec.gov/Archives/edgar/data/1635088/000119312522183362/d307489d10k.htm)) |
+| SN | SharkNinja | 2023-07-31 | NYSE, on its separation from JS Global ([announcement](https://www.businesswire.com/news/home/20230731843517/en/SharkNinja-Becomes-Independent-Publicly-Traded-Company-and-Begins-Trading-on-New-York-Stock-Exchange)); Sanchez Energy's SN ended in 2019 |
+
+A joiner without a recorded day keeps its days after 2026-11-12. Its history before 2026-11-13 is held
+back until a day is recorded, and the log and the manifest name it.
+
+**Scope.** The check also covers each joiner's history before 2026-11-13: every stored day after its
+first trading day, through 2026-11-12. It uses the same returns, records, cleaning, tolerance and flags
+as above. The joiners' history is a second span with its own requests. Its records are asked for with
+process dates from 430 days before its first day to 120 days after its last day, for the joiners and
+the old symbols of renames into them. Every weekly run checks this history again, together with the
+days after 2026-11-12.
+
+**In the build.** A joiner's history before 2026-11-13 is used only when the latest successful check
+covered it from its first day to its last. Otherwise it is held back, as unchecked days after
+2026-11-12 are. Flagged days take the handling in the table above.
+
+**Log and manifest.** Dates, tickers and counts only:
+
+- The log entry adds the joiners' window and each joiner's first and last checked day. `last_success`
+  keeps them.
+- Under `alpaca` / `listing`, the manifest gives each joiner's first trading day and the number of
+  stored returns left out before it. It also names any joiner held back for want of a recorded day.
+- Under `alpaca` / `adjustment_check`, the manifest adds the joiners covered and the number of joiner
+  returns held back.
+
+**Limits.** Nothing before Alpaca's IEX history (mid-2020) is spliced or checked. The limits above apply
+to this history too.

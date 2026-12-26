@@ -188,14 +188,15 @@ def test_describe_and_apply_never_show_values():
 # ---- apply (the build) ---------------------------------------------------------------------------
 
 def store():
+    """AAA has Yahoo data (stored from 2026-11-13); SN is a joiner with history before 2026-11-13."""
     ix = pd.DatetimeIndex(["2016-01-04", "2026-11-12", "2026-11-13", "2026-11-16", "2026-11-17", "2026-11-18"])
-    return pd.DataFrame({"AAA": [np.nan, 0.01, 0.02, 0.03, 0.04, 0.05], "SN": [0.1, 0.01, 0.02, 0.03, 0.04, 0.05]}, index=ix)
+    return pd.DataFrame({"AAA": [np.nan, np.nan, 0.02, 0.03, 0.04, 0.05], "SN": [0.1, 0.01, 0.02, 0.03, 0.04, 0.05]}, index=ix)
 
 
 def test_apply_holds_back_every_day_after_the_cache_date_until_a_check_ran():
     out, info = AC.apply(store(), None, {}, "iex")
-    assert out.index.max() == pd.Timestamp("2026-11-12") and out.at[pd.Timestamp("2016-01-04"), "SN"] == 0.1
-    assert info["status"] == "not run" and info["held_back_days"] == 4
+    assert out.index.max() == pd.Timestamp("2026-11-12") and out["SN"].isna().all()     # the joiner's history too
+    assert info["status"] == "not run" and info["held_back_days"] == 4 and info["joiner_returns_held_back"] == 2
     other_feed = {"last_success": {"rule_id": AC.RULE_ID, "feed": "sip", "checked_through": "2026-11-18"}}
     assert AC.apply(store(), None, other_feed, "iex")[1]["status"] == "not run"
     old_rule = {"last_success": {"rule_id": "alpaca-adjustment-check-v0", "feed": "iex", "checked_through": "2026-11-18"}}
@@ -218,6 +219,47 @@ def test_apply_uses_days_through_the_last_check_and_its_flags():
     assert out.at[pd.Timestamp("2026-11-17"), "AAA"] == 0.04                              # unflagged: unchanged
     assert info["replaced"] == 1 and info["set_missing"] == 1 and info["held_back_days"] == 1
     assert info["days"] == [f"2026-11-13 AAA: {AC.LARGER} (replaced)", f"2026-11-16 SN: {AC.SPIN_UNAPPLIED} (set missing)"]
+    # a check from before Addendum 1 did not cover SN's history before 2026-11-13: held back
+    assert out.loc[:"2026-11-12", "SN"].isna().all() and info["joiner_returns_held_back"] == 2
+    assert info["joiners_covered"] == []
+
+
+# ---- the joiners' history (Addendum 1) ---------------------------------------------------------------
+
+def test_listing_cut_leaves_out_bars_before_the_first_trading_day():
+    ix = pd.DatetimeIndex(["2020-12-10", "2021-09-30", "2021-10-01", "2021-10-04", "2026-11-12", "2026-11-13"])
+    alp = pd.DataFrame({"ROIV": [0.01, 0.02, 0.03, 0.04, 0.05, 0.06],          # a SPAC's bars before 2021-10-01
+                        "LNG": [0.01, 0.02, 0.03, 0.04, 0.05, 0.06],
+                        "NEWCO": [0.01, np.nan, np.nan, np.nan, np.nan, 0.06],      # no first trading day recorded
+                        "SPY": [0.01, 0.02, 0.03, 0.04, 0.05, 0.06],
+                        "AAA": [np.nan] * 5 + [0.06]}, index=ix)                    # Yahoo data: from 2026-11-13
+    out, info = AL.listing_cut(alp, {"ROIV": "2021-10-01", "LNG": None})
+    assert out.loc[:"2021-10-01", "ROIV"].isna().all() and out.at[pd.Timestamp("2021-10-04"), "ROIV"] == 0.04
+    assert out["LNG"].equals(alp["LNG"]) and out["SPY"].equals(alp["SPY"]) and out["AAA"].equals(alp["AAA"])
+    assert out.loc[:"2026-11-12", "NEWCO"].isna().all() and out.at[pd.Timestamp("2026-11-13"), "NEWCO"] == 0.06
+    assert info["joiners"]["ROIV"] == {"first_trading_day": "2021-10-01", "returns_left_out": 3,
+                                       "first_return": "2021-10-04"}
+    assert info["joiners"]["LNG"] == {"first_trading_day": "before 2016", "returns_left_out": 0,
+                                      "first_return": "2020-12-10"}
+    assert len(info["held_back"]) == 1 and info["held_back"][0].startswith("NEWCO: 1 returns")
+    assert alp.at[pd.Timestamp("2020-12-10"), "ROIV"] == 0.01                      # the store is not changed
+    assert AL.LISTED == {"LNG": None, "RKT": "2020-08-06", "ROIV": "2021-10-01", "SN": "2023-07-31"}
+
+
+def test_apply_uses_a_joiners_history_only_when_the_check_covered_it_from_its_first_day():
+    flags = pd.DataFrame([{"date": pd.Timestamp("2016-01-04"), "ticker": "SN", "kind": AC.UNLISTED, "reason": "",
+                           "D": 0.01, "E": 0.0, "r_all": 0.1, "r_split": 0.09, "value": 0.09, "handling": AC.REPLACED}])
+    last = {"rule_id": AC.RULE_ID, "feed": "iex", "checked_through": "2026-11-18", "window": ["2026-11-13", "2026-11-18"],
+            "joiners_window": ["2016-01-04", "2026-11-12"], "joiners": {"SN": ["2016-01-04", "2026-11-12"]}}
+    out, info = AC.apply(store(), flags, {"last_success": last}, "iex")
+    assert out.at[pd.Timestamp("2016-01-04"), "SN"] == 0.09 and out.at[pd.Timestamp("2026-11-12"), "SN"] == 0.01
+    assert info["joiners_covered"] == ["SN"] and info["joiner_returns_held_back"] == 0 and info["replaced"] == 1
+    assert info["days"] == [f"2016-01-04 SN: {AC.UNLISTED} (replaced)"]
+    late = {**last, "joiners": {"SN": ["2026-11-12", "2026-11-12"]}}             # did not start at its first day
+    out, info = AC.apply(store(), flags, {"last_success": late}, "iex")
+    assert out.loc[:"2026-11-12", "SN"].isna().all() and info["joiner_returns_held_back"] == 2
+    assert info["replaced"] == 0 and info["joiners_covered"] == []
+    assert out.at[pd.Timestamp("2026-11-13"), "SN"] == 0.02                       # its checked days after 2026-11-12 stay
 
 
 # ---- the client and the refresh step -------------------------------------------------------------
@@ -278,3 +320,36 @@ def test_refresh_checks_the_stored_days_and_logs_dates_and_tickers_only(tmp_path
     assert e["status"] == "failed" and KEY not in e["error"]
     log = AC.read_log(tmp_path)
     assert log["status"] == "failed" and log["last_success"]["checked_through"] == "2026-11-17"
+
+
+def test_refresh_also_checks_a_joiners_history_from_its_first_trading_day(tmp_path):
+    (tmp_path / AL.result_file("iex")).write_text(json.dumps(passed_result()))
+    ix = pd.DatetimeIndex(["2023-07-28", "2023-08-01", "2023-08-02", "2026-11-13", "2026-11-16"])
+    # SN: one bar of the earlier ticker holder (left out), then SharkNinja; on 2023-08-02 Alpaca's
+    # adjusted return carries a 1% step with no dividend listed
+    AL.save_returns(tmp_path, pd.DataFrame({"AAA": [np.nan, np.nan, np.nan, 0.01, 102.0 / 101.0 - 1],
+                                            "SN": [0.5, 0.02, 0.01, 0.0, 0.0]}, index=ix), "iex")
+    days_a = ["2026-11-12", "2026-11-13", "2026-11-16"]
+    bars_a = {"bars": {"AAA": [bar(d, c) for d, c in zip(days_a, [100.0, 101.0, 102.0])],
+                       "SN": [bar(d, 50.0) for d in days_a]}}
+    days_b = ["2023-07-31", "2023-08-01", "2023-08-02"]
+    bars_b = {"bars": {"SN": [bar(d, c) for d, c in zip(days_b, [50.0, 51.0, 51.0])]}}
+    none = {"corporate_actions": {}}
+    s = Session([Resp(bars_a), Resp(bars_a), Resp(none), Resp(bars_b), Resp(bars_b), Resp(none)])
+    now = datetime(2026, 11, 18, 23, 0, tzinfo=timezone.utc)
+    e = AC.refresh(tmp_path, env=KEYS_ENV, reg=lambda n: None, session=s, now=now, log=lambda m: None)
+    assert e["status"] == "checked" and e["window"] == ["2026-11-13", "2026-11-16"]
+    assert e["joiners_window"] == ["2023-08-01", "2023-08-02"] and e["joiners"] == {"SN": ["2023-08-01", "2023-08-02"]}
+    assert e["listing"]["joiners"]["SN"]["returns_left_out"] == 1 and e["name_days"] == 6 and e["names"] == 2
+    assert e["flagged_days"] == [f"2023-08-02 SN: {AC.UNLISTED} (replaced)"]
+    adj = [c["params"].get("adjustment") for c in s.calls]
+    assert adj == ["split", "raw", None, "split", "raw", None]
+    assert s.calls[3]["params"]["symbols"] == "SN" and s.calls[3]["params"]["start"].startswith("2023-07-22")
+    assert s.calls[5]["params"]["start"] == "2022-05-28" and s.calls[5]["params"]["end"] == "2023-11-30"
+    last = AC.read_log(tmp_path)["last_success"]
+    assert last["joiners"] == {"SN": ["2023-08-01", "2023-08-02"]} and last["checked_through"] == "2026-11-16"
+    # the build: SN's history is covered, its flagged day takes Alpaca's split-adjusted return
+    cut, _ = AL.listing_cut(AL.load_returns(tmp_path, "iex"))
+    out, info = AC.apply(cut, AC.load_flags(tmp_path, "iex"), AC.read_log(tmp_path), "iex")
+    assert info["joiners_covered"] == ["SN"] and out.at[pd.Timestamp("2023-08-02"), "SN"] == pytest.approx(0.0)
+    assert np.isnan(out.at[pd.Timestamp("2023-07-28"), "SN"]) and out.at[pd.Timestamp("2023-08-01"), "SN"] == 0.02

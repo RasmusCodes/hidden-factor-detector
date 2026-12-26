@@ -75,6 +75,12 @@ JOINER_START_B1 = pd.Timestamp("2016-01-04")
 JOINER_START_NO_B1 = pd.Timestamp("2026-01-02")
 ETFS = ("SPY", "IWF", "IWD")
 LOG_FILE = "fetch_log.json"
+# The current company's first trading day under each joiner's ticker (docs/alpaca_adjustment_check.md,
+# Addendum 1); None: it traded under the ticker before 2016. A joiner's history counts from the first
+# session after this day: earlier bars belong to an earlier holder of the ticker or to a company it merged
+# with (ROIV's history continues the SPAC it merged with). A joiner missing here keeps its days after
+# 2026-11-12, but its history before 2026-11-13 is held back until a day is recorded.
+LISTED: dict[str, str | None] = {"LNG": None, "RKT": "2020-08-06", "ROIV": "2021-10-01", "SN": "2023-07-31"}
 
 
 def returns_file(feed: str) -> str:
@@ -624,6 +630,41 @@ def refresh(folder: Path, universe, yahoo_names, env=None, reg=user_env, session
     return entry
 
 
+def joiners_in(alp: pd.DataFrame | None) -> list[str]:
+    """Stored stocks with returns before 2026-11-13. Only names without Yahoo data are downloaded from
+    2016 (plan_downloads), so these are the joiners whose history the splice takes from Alpaca."""
+    if alp is None or alp.empty:
+        return []
+    pre = alp.loc[:FROZEN_END]
+    return [c for c in alp.columns if c not in ETFS and pre[c].notna().any()]
+
+
+def listing_cut(alp: pd.DataFrame | None, listed: dict | None = None) -> tuple[pd.DataFrame | None, dict]:
+    """The store as the build and the check use it: each joiner's returns up to and including its first
+    trading day (LISTED) left out, and the history before 2026-11-13 of a joiner without a recorded day
+    held back. The store itself is not changed. The info gives dates, tickers and counts only."""
+    listed = LISTED if listed is None else listed
+    info: dict = {"joiners": {}, "held_back": []}
+    if alp is None or alp.empty:
+        return alp, info
+    out = alp.copy()
+    for t in joiners_in(alp):
+        if t not in listed:
+            n = int(out.loc[:FROZEN_END, t].notna().sum())
+            out.loc[:FROZEN_END, t] = np.nan
+            info["held_back"].append(f"{t}: {n} returns before 2026-11-13 held back (no first trading day recorded)")
+            continue
+        day, cut = listed[t], 0
+        if day is not None:
+            m = out.index <= pd.Timestamp(day)
+            cut = int(out.loc[m, t].notna().sum())
+            out.loc[m, t] = np.nan
+        first = out[t].first_valid_index()
+        info["joiners"][t] = {"first_trading_day": day or "before 2016", "returns_left_out": cut,
+                              "first_return": str(first.date()) if first is not None else None}
+    return out, info
+
+
 def splice(stocks: pd.DataFrame, etfs: pd.DataFrame, alp: pd.DataFrame, result: dict | None, feed: str
            ) -> tuple[pd.DataFrame, pd.DataFrame, dict]:
     """Join the frozen Yahoo series and Alpaca's ('Joining' in docs/alpaca_overlap_rule.md).
@@ -668,4 +709,4 @@ __all__ = ["Client", "AlpacaError", "key_status", "load_keys", "user_env", "keys
            "from_alpaca", "last_complete_session", "close_returns", "load_returns", "save_returns", "merge_returns",
            "plan_downloads", "update", "load_result", "switch_allowed", "write_log", "read_log", "refresh",
            "splice", "returns_file", "result_file", "FEEDS", "RULE_IDS", "FEED_VAR", "DEFAULT_FEED", "ETFS",
-           "FROZEN_END", "SPLICE_START", "BARS_URL", "ACTIONS_URL"]
+           "FROZEN_END", "SPLICE_START", "BARS_URL", "ACTIONS_URL", "LISTED", "joiners_in", "listing_cut"]

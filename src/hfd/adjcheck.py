@@ -19,6 +19,11 @@ flagged day with a listed split, is set missing. Alpaca days after the last day 
 out of the build until a later check covers them. The store itself is never changed: the build applies
 the latest check's flags.
 
+Addendum 1 (2026-12-26) widens the scope to the joiners' history before 2026-11-13 (names without Yahoo
+data, whose history the splice takes from Alpaca): run() checks it as a second span, after the listing
+cut of hfd.alpaca.listing_cut, and apply() uses a joiner's history only when the latest successful check
+covered it from its first day.
+
 Only the free plan's endpoints are used (bars with adjustment=split and raw, corporate actions), with
 the same keys as the download (hfd.alpaca); the keys never reach the log or the flags file. The flags
 file (data/raw/local/alpaca/adjustment_flags_<feed>.parquet) holds Alpaca values and stays local; the
@@ -39,6 +44,7 @@ from . import sources as S
 from .overlap import check_feed
 
 RULE_ID = "alpaca-adjustment-check-v1"
+ADDENDUM = "Addendum 1 (2026-12-26): the joiners' history before 2026-11-13, from their first trading days"
 TOL = 0.0025                # |D - E| of at least 0.25 percentage points
 SPIN_MIN = 0.001            # a listed spin-off with |D| under 0.1% was not applied
 REGULAR_DAYS = 400          # an ordinary dividend within this many days before marks a regular payer
@@ -62,9 +68,9 @@ WHY_CUSIP = "same dividend listed under two CUSIPs"
 WHY_TWICE = "same dividend listed twice"
 WHY_SPECIAL = "special dividend listed again as ordinary"
 WHY_OTHER = "another security's dividend (listed under {t} before {o} became {t})"
-NOT_RUN = ("Alpaca days after 2026-11-12 are held back until the adjustment check has covered them "
-           "(docs/alpaca_adjustment_check.md)")
-NOTHING = "nothing to check: no Alpaca returns stored after 2026-11-12"
+NOT_RUN = ("Alpaca days after 2026-11-12 are held back until the adjustment check has covered them, and so is "
+           "the joiners' history before 2026-11-13 (docs/alpaca_adjustment_check.md)")
+NOTHING = "nothing to check: no Alpaca returns stored after 2026-11-12 and no joiner's history"
 FLAG_COLS = ["date", "ticker", "kind", "reason", "D", "E", "r_all", "r_split", "value", "handling"]
 SPLIT_KINDS = ("forward_splits", "reverse_splits", "unit_splits", "stock_dividends")
 
@@ -299,28 +305,56 @@ def describe(flags: pd.DataFrame) -> list[str]:
 # the build
 # ---------------------------------------------------------------------------------------------
 
+def covered_joiners(alp: pd.DataFrame, last: dict) -> list[str]:
+    """The joiners (stored stocks with returns before 2026-11-13) whose history before 2026-11-13 the
+    check of `last` covered from its first day to its last (Addendum 1)."""
+    cov = (last or {}).get("joiners") or {}
+    out = []
+    for t in AL.joiners_in(alp):
+        s = alp.loc[:AL.FROZEN_END, t].dropna()
+        c = cov.get(t)
+        if c and pd.Timestamp(c[0]) <= s.index.min() and pd.Timestamp(c[1]) >= s.index.max():
+            out.append(t)
+    return out
+
+
 def apply(alp: pd.DataFrame, flags: pd.DataFrame | None, log_entry: dict | None, feed: str | None
           ) -> tuple[pd.DataFrame, dict]:
-    """The Alpaca store as the build uses it. Days after 2026-11-12 count only through the last day the
-    latest successful check of this feed covered (none before a check has run); on them each flagged day
-    takes its value or is set missing. The info lists what was done (dates, tickers, kinds), never a
-    value."""
-    info: dict = {"rule_id": RULE_ID}
+    """The Alpaca store (after hfd.alpaca.listing_cut) as the build uses it. Days after 2026-11-12 count
+    only through the last day the latest successful check of this feed covered (none before a check has
+    run). A joiner's history before 2026-11-13 counts only when that check covered it from its first day
+    (Addendum 1); otherwise it is held back. On the days used, each flagged day takes its value or is set
+    missing. The info lists what was done (dates, tickers, kinds, counts), never a value."""
+    info: dict = {"rule_id": RULE_ID, "addendum": ADDENDUM}
     last = (log_entry or {}).get("last_success") or {}
     if alp is None or alp.empty:
         info.update(status="nothing stored")
         return alp, info
+    joiners = AL.joiners_in(alp)
     if not (last.get("rule_id") == RULE_ID and last.get("feed") == feed and last.get("checked_through")):
+        out = alp.loc[:AL.FROZEN_END].copy()
+        n_j = int(out[joiners].notna().sum().sum()) if joiners else 0
+        if joiners:
+            out.loc[:, joiners] = np.nan
         info.update(status="not run", note=NOT_RUN,
-                    held_back_days=int(len(alp.loc[CHECK_FROM:].dropna(how="all"))))
-        return alp.loc[:AL.FROZEN_END], info
+                    held_back_days=int(len(alp.loc[CHECK_FROM:].dropna(how="all"))),
+                    joiners_covered=[], joiner_returns_held_back=n_j)
+        return out, info
     through = pd.Timestamp(last["checked_through"])
     out = alp.loc[:through].copy()
+    covered = covered_joiners(alp, last)
+    n_j = 0
+    for t in joiners:
+        if t not in covered:
+            n_j += int(out.loc[:AL.FROZEN_END, t].notna().sum())
+            out.loc[:AL.FROZEN_END, t] = np.nan
     done = []
     n_rep = n_miss = 0
     for r in (flags.itertuples(index=False) if flags is not None else ()):
         d = pd.Timestamp(r.date)
-        if d < CHECK_FROM or d > through or d not in out.index or r.ticker not in out.columns:
+        if d > through or d not in out.index or r.ticker not in out.columns:
+            continue
+        if d < CHECK_FROM and r.ticker not in covered:
             continue
         if r.handling == REPLACED and np.isfinite(r.value):
             out.at[d, r.ticker] = float(r.value)
@@ -331,7 +365,9 @@ def apply(alp: pd.DataFrame, flags: pd.DataFrame | None, log_entry: dict | None,
         reason = f"; {r.reason}" if isinstance(r.reason, str) and r.reason else ""
         done.append(f"{d.date()} {r.ticker}: {r.kind}{reason} ({REPLACED if r.handling == REPLACED else SET_MISSING})")
     info.update(status="applied", checked_utc=last.get("run_utc"), window=last.get("window"),
-                checked_through=str(through.date()), flags=len(done), replaced=n_rep, set_missing=n_miss,
+                checked_through=str(through.date()), joiners_window=last.get("joiners_window"),
+                joiners_covered=covered, joiner_returns_held_back=n_j, flags=len(done), replaced=n_rep,
+                set_missing=n_miss,
                 held_back_days=int(len(alp.loc[through + pd.Timedelta(days=1):].dropna(how="all"))), days=done)
     return out, info
 
@@ -375,51 +411,93 @@ def write_log(folder: Path, entry: dict) -> None:
     old = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
     prev = old.get(LOG_KEY, {})
     if entry.get("status") == "checked":
-        entry["last_success"] = {k: entry.get(k) for k in ("rule_id", "feed", "run_utc", "window", "checked_through", "flags")}
+        entry["last_success"] = {k: entry.get(k) for k in ("rule_id", "addendum", "feed", "run_utc", "window",
+                                                           "checked_through", "joiners_window", "joiners", "flags")}
     elif prev.get("last_success"):
         entry["last_success"] = prev["last_success"]
     old[LOG_KEY] = entry
     p.write_text(json.dumps(old, indent=1, sort_keys=True), encoding="utf-8")
 
 
-def run(client: AL.Client, folder: Path, now: datetime | None = None, log=print) -> dict:
-    """Check every stored day of the client's feed after 2026-11-12: download split-adjusted and raw
-    bars of the stored names over those days and their corporate actions, flag, save the flags. Returns
-    the log entry (no keys, no values)."""
-    now = now or datetime.now(timezone.utc)
-    folder = Path(folder)
-    store = AL.load_returns(folder, client.feed)
-    after = store.loc[CHECK_FROM:].dropna(how="all").dropna(how="all", axis=1) if len(store) else store
-    if after.empty:
-        return {"status": "skipped", "reason": NOTHING}
-    lo, hi = after.index.min(), after.index.max()
-    names = list(after.columns)
-    asof = pd.Timestamp(now.astimezone(AL.ET).date())
+def check_span(client: AL.Client, frame: pd.DataFrame, asof: pd.Timestamp) -> tuple[pd.DataFrame, dict, int]:
+    """Flags for the returns in `frame` (days x names): split-adjusted and raw bars of its names over its
+    days, and their corporate actions with process dates from HISTORY_DAYS before the first day to
+    AHEAD_DAYS after the last, plus those of the old symbols of renames into them."""
+    names = list(frame.columns)
+    lo, hi = frame.index.min(), frame.index.max()
     start = lo - pd.Timedelta(days=LEAD_DAYS)
     days = S.nyse_days(start, hi)
     split = client.bars(names, start, hi, adjustment="split", asof=asof)
     raw = client.bars(names, start, hi, adjustment="raw", asof=asof)
-    r_split = AL.close_returns(split, days).reindex(index=after.index, columns=names)
-    prev = previous_close(raw, days).reindex(index=after.index, columns=names)
+    r_split = AL.close_returns(split, days).reindex(index=frame.index, columns=names)
+    prev = previous_close(raw, days).reindex(index=frame.index, columns=names)
     a_lo, a_hi = lo - pd.Timedelta(days=HISTORY_DAYS), hi + pd.Timedelta(days=AHEAD_DAYS)
     recs = client.action_records(names, a_lo, a_hi)
     ren = records_frames(recs)["renames"]
     olds = sorted(set(ren.loc[ren["new"].isin(names) & (ren["old"] != ren["new"]), "old"]) - set(names))
     if olds:
         recs = recs + client.action_records(olds, a_lo, a_hi)
-    flags, info = check(after, r_split, prev, records_frames(recs))
+    flags, info = check(frame, r_split, prev, records_frames(recs))
+    return flags, info, len(recs)
+
+
+def run(client: AL.Client, folder: Path, now: datetime | None = None, log=print) -> dict:
+    """Check every stored day of the client's feed after 2026-11-12, and the joiners' history before
+    2026-11-13 after the listing cut (Addendum 1), as two spans: download split-adjusted and raw bars and
+    corporate actions, flag, save the flags. Returns the log entry (no keys, no values)."""
+    now = now or datetime.now(timezone.utc)
+    folder = Path(folder)
+    store, listing = AL.listing_cut(AL.load_returns(folder, client.feed))
+    after = store.loc[CHECK_FROM:].dropna(how="all").dropna(how="all", axis=1) if len(store) else store
+    joiners = AL.joiners_in(store)
+    hist = store.loc[:AL.FROZEN_END, joiners].dropna(how="all") if joiners else pd.DataFrame()
+    if after.empty and hist.empty:
+        return {"status": "skipped", "reason": NOTHING}
+    asof = pd.Timestamp(now.astimezone(AL.ET).date())
+    parts, infos, n_recs = [], [], 0
+    entry: dict = {"status": "checked", "addendum": ADDENDUM, "feed": client.feed, "listing": listing,
+                   "window": None, "checked_through": str(AL.FROZEN_END.date()), "joiners_window": None,
+                   "joiners": None}
+    if not after.empty:
+        f, i, n = check_span(client, after, asof)
+        parts.append(f)
+        infos.append(i)
+        n_recs += n
+        lo, hi = after.index.min(), after.index.max()
+        entry.update(window=[str(lo.date()), str(hi.date())], checked_through=str(hi.date()))
+    if not hist.empty:
+        f, i, n = check_span(client, hist, asof)
+        parts.append(f)
+        infos.append(i)
+        n_recs += n
+        entry["joiners_window"] = [str(hist.index.min().date()), str(hist.index.max().date())]
+        entry["joiners"] = {t: [str(hist[t].first_valid_index().date()), str(hist[t].last_valid_index().date())]
+                            for t in joiners if hist[t].notna().any()}
+    flags = pd.concat(parts, ignore_index=True) if len(parts) else pd.DataFrame(columns=FLAG_COLS)
+    flags = flags.sort_values(["date", "ticker"]).reset_index(drop=True)
+    nc, dropped = Counter(), Counter()
+    for i in infos:
+        nc.update(i["not_checked"])
+        dropped.update(i["records_dropped"])
+    info = {"names": len(set(after.columns) | set(joiners)), "name_days": sum(i["name_days"] for i in infos),
+            "dividend_days": sum(i["dividend_days"] for i in infos), "not_checked": dict(nc),
+            "records_dropped": dict(dropped)}
     save_flags(folder, client.feed, flags)
     lines = describe(flags)
     before = set(read_log(folder).get("flagged_days") or [])
     by_kind = flags["kind"].value_counts().to_dict()
-    log(f"  adjustment check: {info['name_days']} name-days {lo.date()}..{hi.date()}, {len(flags)} flagged"
+    span = " and ".join(x for x in (
+        f"{entry['window'][0]}..{entry['window'][1]}" if entry["window"] else "",
+        f"the joiners' history {entry['joiners_window'][0]}..{entry['joiners_window'][1]}" if entry["joiners_window"] else "")
+        if x)
+    log(f"  adjustment check: {info['name_days']} name-days ({span}), {len(flags)} flagged"
         + (f" ({', '.join(f'{v} {k}' for k, v in by_kind.items())})" if len(flags) else ""))
-    return {"status": "checked", "feed": client.feed, "window": [str(lo.date()), str(hi.date())],
-            "checked_through": str(hi.date()), "calls": client.calls, "records": len(recs), **info,
-            "flags": len(flags), "by_kind": by_kind,
-            "replaced": int((flags["handling"] == REPLACED).sum()), "set_missing": int((flags["handling"] == SET_MISSING).sum()),
-            "flagged_days": lines, "new_since_last": sorted(set(lines) - before),
-            "cleared_since_last": sorted(before - set(lines))}
+    entry.update({"calls": client.calls, "records": n_recs, **info, "flags": len(flags), "by_kind": by_kind,
+                  "replaced": int((flags["handling"] == REPLACED).sum()),
+                  "set_missing": int((flags["handling"] == SET_MISSING).sum()),
+                  "flagged_days": lines, "new_since_last": sorted(set(lines) - before),
+                  "cleared_since_last": sorted(before - set(lines))})
+    return entry
 
 
 def refresh(folder: Path, env=None, reg=AL.user_env, session=None, now=None, log=print, kf=None) -> dict:
@@ -452,7 +530,8 @@ def refresh(folder: Path, env=None, reg=AL.user_env, session=None, now=None, log
     return entry
 
 
-__all__ = ["RULE_ID", "TOL", "SPIN_MIN", "REGULAR_DAYS", "AHEAD_DAYS", "HISTORY_DAYS", "LEAD_DAYS", "CHECK_FROM",
-           "LOG_KEY", "LARGER", "UNLISTED", "SMALLER", "SPIN_UNAPPLIED", "REPLACED", "SET_MISSING", "FLAG_COLS",
-           "flags_file", "records_frames", "clean_dividends", "previous_close", "check", "describe", "apply",
-           "save_flags", "load_flags", "read_log", "write_log", "run", "refresh"]
+__all__ = ["RULE_ID", "ADDENDUM", "TOL", "SPIN_MIN", "REGULAR_DAYS", "AHEAD_DAYS", "HISTORY_DAYS", "LEAD_DAYS",
+           "CHECK_FROM", "LOG_KEY", "LARGER", "UNLISTED", "SMALLER", "SPIN_UNAPPLIED", "REPLACED", "SET_MISSING",
+           "FLAG_COLS", "flags_file", "records_frames", "clean_dividends", "previous_close", "check", "describe",
+           "covered_joiners", "apply", "save_flags", "load_flags", "read_log", "write_log", "check_span", "run",
+           "refresh"]

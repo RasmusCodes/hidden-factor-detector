@@ -15,18 +15,21 @@ sip with a full account; hfd.alpaca.splice); until then they stay frozen and the
 manifest names the feed of the data spliced in. Alpaca days after 2026-11-12 enter only once the weekly
 adjustment check has covered them, with the days it flagged replaced or set missing (hfd.adjcheck,
 docs/alpaca_adjustment_check.md; the manifest lists them by date, ticker and kind under alpaca /
-adjustment_check). OIL is the EIA Cushing spot price: the Yahoo front-month
+adjustment_check). The same holds since Addendum 1 for the history the splice takes from Alpaca for
+names without Yahoo data (the joiners), which counts only from each joiner's first trading day under its
+ticker (hfd.alpaca.listing_cut). OIL is the EIA Cushing spot price: the Yahoo front-month
 futures series it used to be was retired on 2026-12-16 (EIA stopped publishing futures prices after
 2024-04-05).
 
 All local factors (MKT_SPY, GROWTH, SEMIS, AI_INFRA, POWER, the GICS sector factors) are built from
 simple returns: SPY / IWF / IWD are stored as log returns and converted first (local_factors; the build
 mixed log and simple returns until the correction of 2026-12-24). Spin-off days that Yahoo left
-unadjusted are replaced before anything is built (hfd.spinoffs, docs/spinoff_days.md).
+unadjusted (hfd.spinoffs, docs/spinoff_days.md) and the CoreSite dividends on COR's history
+(hfd.frozenfix, docs/frozen_cor_days.md) are replaced before anything is built.
 
 The published research results were computed on the frozen vintage data/vintages/research-2026-11-28
 (the same sources as cached by other projects on 2026-11-28; see docs/data.md), and since the
-correction of 2026-12-24 on its corrected copy research-2026-11-28-corrected-2026-12-24.
+corrections of 2026-12-24 and 2026-12-26 on its corrected copy research-2026-11-28-corrected-2026-12-26.
 """
 from __future__ import annotations
 
@@ -41,9 +44,9 @@ import pandas as pd
 from . import adjcheck
 from . import alpaca as AL
 from . import factors as fl
-from . import frozen, membership, spinoffs
+from . import frozen, frozenfix, membership, spinoffs
 from . import sources as S
-from .paths import ALPACA_DIR, FROZEN_DIR, LOCAL_SAMPLES, PUBLIC_RAW, SAMPLES, SRC
+from .paths import ALPACA_DIR, FIXES_DIR, FROZEN_DIR, LOCAL_SAMPLES, PUBLIC_RAW, SAMPLES, SRC
 
 GAP_LIMIT_DAYS = 10        # a longer gap inside a recent daily source means a missing download
 GAP_CHECK_FROM = "2003-01-01"
@@ -165,7 +168,7 @@ def load_membership(raw: Path, today, frozen_sec: pd.DataFrame | None) -> tuple[
 
 def build(out: Path, raw: Path = PUBLIC_RAW, samples: Path | None = SAMPLES,
           local_samples: Path | None = LOCAL_SAMPLES, log=print, frozen_dir: Path = FROZEN_DIR,
-          alpaca_dir: Path = ALPACA_DIR, today=None) -> dict:
+          alpaca_dir: Path = ALPACA_DIR, today=None, fixes_dir: Path = FIXES_DIR) -> dict:
     out, raw = Path(out), Path(raw)
     today = pd.Timestamp(today) if today is not None else pd.Timestamp(datetime.now(timezone.utc).astimezone(AL.ET).date())
     out.mkdir(parents=True, exist_ok=True)
@@ -263,12 +266,17 @@ def build(out: Path, raw: Path = PUBLIC_RAW, samples: Path | None = SAMPLES,
         # spin-off days Yahoo left unadjusted (docs/spinoff_days.md): Alpaca's value from the local file,
         # else missing
         tr, man["spinoff_days"] = spinoffs.apply(tr, spinoffs.load_values(alpaca_dir, feed))
+        # CoreSite's dividends on Cencora's history (docs/frozen_cor_days.md): Cencora's own return from
+        # the local file, else missing
+        tr, man["frozen_cor_days"] = frozenfix.apply(tr, frozenfix.load_values(fixes_dir))
         if feed is not None:
-            # Alpaca days after 2026-11-12 only once the adjustment check has covered them, its flagged
-            # days replaced or set missing (docs/alpaca_adjustment_check.md)
-            alp, chk = adjcheck.apply(AL.load_returns(alpaca_dir, feed), adjcheck.load_flags(alpaca_dir, feed),
-                                      adjcheck.read_log(alpaca_dir), feed)
+            # each joiner's history from the first session after its first trading day; Alpaca days
+            # after 2026-11-12, and the joiners' history before, only once the adjustment check has
+            # covered them, its flagged days replaced or set missing (docs/alpaca_adjustment_check.md)
+            alp, listing = AL.listing_cut(AL.load_returns(alpaca_dir, feed))
+            alp, chk = adjcheck.apply(alp, adjcheck.load_flags(alpaca_dir, feed), adjcheck.read_log(alpaca_dir), feed)
             tr, etf, sp = AL.splice(tr, etf, alp, AL.load_result(alpaca_dir, feed), feed)
+            sp["listing"] = listing
             sp["adjustment_check"] = chk
             if sp["switched"] and chk.get("status") == "not run":
                 sp["reason"] = f"{sp['reason']}; {adjcheck.NOT_RUN}"

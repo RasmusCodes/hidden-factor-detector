@@ -16,6 +16,7 @@ PUBLIC_RAW = RAW / "public"
 LOCAL_RAW = RAW / "local"                    # licensed or account-bound data: never committed or published
 ALPACA_DIR = LOCAL_RAW / "alpaca"            # Alpaca returns store, fetch log, overlap-test result
 FROZEN_DIR = LOCAL_RAW / "yahoo_frozen"      # snapshot of the Yahoo caches that end on 2026-11-12
+FIXES_DIR = LOCAL_RAW / "frozen_fixes"       # corrected values of listed days of the frozen panel (hfd.frozenfix)
 PROCESSED = Path(os.environ.get("HFD_PROCESSED", DATA / "processed"))
 VINTAGES = DATA / "vintages"
 RESULTS = ROOT / "results"
@@ -34,5 +35,6 @@ SRC = {
     "fred_dir": SOURCES / "contagion-lab" / "data" / "raw" / "fred",
     "contagion_returns": SOURCES / "contagion-lab" / "data" / "processed" / "returns.parquet",
     "free_dir": SOURCES / "statarb" / "data" / "processed",
+    "yahoo_raw_dir": SOURCES / "statarb" / "data" / "raw" / "yahoo",   # the cache statarb's panel was built from
     "eia861m": SOURCES / "industrial-intelligence" / "data" / "processed" / "eia861m.parquet",
 }
