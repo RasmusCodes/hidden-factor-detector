@@ -11,8 +11,10 @@ refresh keeps the file source. After a pass it downloads the series from the API
 present, and the build uses the API copy.
 
 Key: EIA_API_KEY, from this process's environment, else the user environment in the registry (for a
-process started before it was set), else the keys file named by the git-ignored alpaca_keys_path.txt
-(hfd.alpaca; only this one name is read from it, at run time). EIA's API takes the key only as the
+process started before it was set), else a keys file: the dotenv file whose path is the one line of the
+git-ignored eia_key_path.txt in the repository root, else the Alpaca keys file named by
+alpaca_keys_path.txt (hfd.alpaca). Only this one name is read from either file, at run time, and
+nothing is copied. EIA's API takes the key only as the
 api_key query parameter, so the key goes into the URL of each request to api.eia.gov and nowhere else.
 URLs and error messages are scrubbed before anything is logged, the fetch log names only the route,
 and the stored copy keeps only month, state, sector, sales and units. The key is never printed, logged
@@ -41,8 +43,10 @@ import pandas as pd
 
 from . import alpaca as AL
 from . import sources as S
+from .paths import ROOT
 
 RULE_ID = "eia-api-match-v1"
+KEYS_PATH_FILE = ROOT / "eia_key_path.txt"   # git-ignored; one line: the path of a dotenv file with EIA_API_KEY
 API_URL = "https://api.eia.gov/v2/electricity/retail-sales/data/"
 ROUTE = "electricity/retail-sales"
 KEY_VAR = "EIA_API_KEY"
@@ -85,7 +89,13 @@ class EIAError(RuntimeError):
 # ---------------------------------------------------------------------------------------------
 
 def _key_from_file(name: str) -> str | None:
-    return AL.read_keys_file(AL.keys_file_path(), names=(KEY_VAR,)).get(name)
+    """The key from a keys file, read now: the file named in eia_key_path.txt, else the Alpaca keys file
+    named in alpaca_keys_path.txt. Only EIA_API_KEY is read from either."""
+    for setting in (KEYS_PATH_FILE, AL.KEYS_PATH_FILE):
+        value = AL.read_keys_file(AL.keys_file_path(setting), names=(KEY_VAR,)).get(name)
+        if value:
+            return value
+    return None
 
 
 def key_lookup(env=None, reg=None, kf=None) -> tuple[str | None, str]:

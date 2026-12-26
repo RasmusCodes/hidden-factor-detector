@@ -117,6 +117,23 @@ def test_key_lookup_order_and_the_keys_file_gives_only_the_eia_name(tmp_path, mo
     assert AL.load_keys(env={}, reg=lambda n: None) == ("AKFAKE", "SKFAKE")
 
 
+def test_the_key_can_sit_in_its_own_file_named_by_eia_key_path(tmp_path, monkeypatch):
+    own = tmp_path / "eia.env"
+    own.write_text(f"EIA_API_KEY={FAKE}", encoding="utf-8")         # one line, no newline
+    setting = tmp_path / "eia_key_path.txt"
+    setting.write_text(f'"{own}"\n', encoding="utf-8")
+    monkeypatch.setattr(E, "KEYS_PATH_FILE", setting)
+    assert E.key_lookup() == (FAKE, "keys file")
+    alp = tmp_path / "alpaca.env"                                    # the own file comes first
+    alp.write_text("EIA_API_KEY=OTHERKEY\nAPCA_API_KEY_ID=AKFAKE\n", encoding="utf-8")
+    alp_setting = tmp_path / "alpaca_keys_path.txt"
+    alp_setting.write_text(str(alp), encoding="utf-8")
+    monkeypatch.setattr(AL, "KEYS_PATH_FILE", alp_setting)
+    assert E.load_key() == FAKE
+    setting.write_text("# no file named\n", encoding="utf-8")
+    assert E.load_key() == "OTHERKEY"
+
+
 def test_no_key_reaches_the_tests(tmp_path):
     assert E.key_lookup() == (None, "not set")
     assert E.use_api(tmp_path) == (False, f"not used: {E.NO_KEY}")

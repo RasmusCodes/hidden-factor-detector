@@ -97,9 +97,11 @@ used for this series.
 ## Key and requests
 
 - **Variable:** the key is `EIA_API_KEY`. It is looked up in the process environment first, then in
-  the user environment in the registry (for a process started before it was set), then in the keys
-  file named by the git-ignored `alpaca_keys_path.txt`. Only that one name is read from the file, when
-  the code runs.
+  the user environment in the registry (for a process started before it was set), then in a keys
+  file: the one named by the git-ignored `eia_key_path.txt`, else the one named by the git-ignored
+  `alpaca_keys_path.txt`. Only that one name is read from the file, when the code runs. (The
+  `eia_key_path.txt` setting was added on 2026-12-27, before any request, when the key arrived in a
+  file of its own.)
 - **Where the key goes:** EIA's API takes the key only as the `api_key` query parameter, so the key
   goes only into the URLs of requests to api.eia.gov.
 - **Never stored or shown:** URLs and error messages are scrubbed of the key before anything is logged.

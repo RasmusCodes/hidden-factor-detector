@@ -8,9 +8,9 @@ file the rule names and saves the rows (data/raw/public/eia/retail_sales_api.csv
 (data/raw/public/eia/api_match_result.json). Once a result exists, the script reports it and downloads
 nothing: the test runs once.
 
-The key is EIA_API_KEY: from the process environment, the user environment in the registry, or the
-keys file named by alpaca_keys_path.txt (README, "EIA key"). It is never printed; the script says only
-where it was found.
+The key is EIA_API_KEY: from the process environment, the user environment in the registry, or a keys
+file named by eia_key_path.txt or alpaca_keys_path.txt (README, "EIA key"). It is never printed; the
+script says only where it was found.
 
 Exit codes: 0 pass, 1 fail, 2 download or parse error (no result written, so it can be run again),
 3 no key.
