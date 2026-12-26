@@ -30,7 +30,7 @@ python -m venv .venv
 .venv\Scripts\activate            # Windows; source .venv/bin/activate elsewhere
 pip install -r requirements.txt
 pip install --no-deps -e .
-python -m pytest                   # 178 tests, about 2 minutes
+python -m pytest                   # 197 tests, about 2 minutes
 python -u scripts/refresh_data.py  # download the public data and build the factor library
 streamlit run app/dashboard.py --server.port 8897
 ```
@@ -75,6 +75,18 @@ of past values are measured and recorded, and the previous build stays in `data/
 the dashboard shows the end dates under the title and in the sidebar, the web terminal in its header
 and Data tab. The Ken French library is updated once a month, so the daily sample (and the web
 terminal) ends at the last French month; rates, breakevens and oil run further.
+
+Electricity sales: since the run of 2026-12-24, www.eia.gov refuses the EIA-861M file download (HTTP
+403), so with the file the series ends at 2026-09. EIA's API v2 serves the same data with a free key
+([EIA key](#eia-key)).
+- **The match test:** whether the API replaces the file is decided once, by the match test fixed in
+  [docs/eia_api_rule.md](docs/eia_api_rule.md) (`python -u scripts/eia_api_match_test.py`). The API's
+  sum over the 50 states and DC must match the stored file from 2010-01 to 2026-09: within 0.1% in
+  the months the file marks Final, and within 2% in its Preliminary months, which EIA revises.
+- **After a pass:** the refresh downloads the series from the API whenever the key is set, and no
+  longer downloads the file.
+- **Without a key, or before a pass:** the refresh downloads the file as before, and a failed download
+  keeps the previous copy. The log says why the API was not used.
 
 Local-only prices: the S&P 500 stock panel (behind SEMIS, AI_INFRA, POWER, the GICS sector factors and
 the 20-stock sample) and SPY, IWF, IWD (behind MKT_SPY and GROWTH) came from Yahoo, whose robots.txt
@@ -131,6 +143,42 @@ a local file.
 OIL is the EIA Cushing spot price, the same series as OIL_EIA. The Yahoo front-month futures series it
 used to be was retired on 2026-12-16: EIA stopped publishing futures prices after 2024-04-05, and Yahoo
 disallows scripts.
+
+### EIA key
+
+1. Register for a free API key on EIA's open-data page (www.eia.gov/opendata). EIA sends the key by
+   email.
+2. Store it as the user environment variable `EIA_API_KEY`. Type it at a masked prompt, so it never
+   shows on screen or lands in the shell history:
+
+   ```powershell
+   [Environment]::SetEnvironmentVariable("EIA_API_KEY", [Net.NetworkCredential]::new("", (Read-Host "EIA API key" -AsSecureString)).Password, "User")
+   ```
+
+   Or add a line `EIA_API_KEY=...` to the dotenv file named in `alpaca_keys_path.txt` (see
+   [Alpaca keys](#alpaca-keys)). The code reads only that name from the file, when it runs.
+3. Where the code looks for the key, and where the key goes:
+   - **Lookup:** the process environment first, then the user environment in the registry, then the
+     keys file.
+   - **Use:** EIA's API takes the key only in the URL, so the code puts it only into requests to
+     api.eia.gov. It scrubs the key from every URL and error message it logs, and the logs and the
+     manifest name only where the key was found.
+   - **Never:** put the key itself in this repository or on a command line. To remove it, set the
+     variable to `$null` with the same command, or delete the line from the dotenv file.
+4. Run the match test once: `python -u scripts/eia_api_match_test.py`.
+
+   | Exit code | Meaning |
+   |---|---|
+   | 0 | pass |
+   | 1 | fail |
+   | 2 | download error (nothing saved, so it can run again) |
+   | 3 | no key |
+
+   Once a result exists, the script only reports it.
+
+EIA returns at most 5,000 rows a request. The code asks for 5-year blocks, about four requests a run,
+at least a second apart, and backs off on rate-limit replies. EIA asks API users to stay under about
+9,000 requests an hour and 5 a second.
 
 ### Alpaca keys
 
@@ -239,11 +287,11 @@ scripts/build_data.py` rebuilds `data/processed` from the downloaded files witho
 src/hfd/      engine (linalg, pca, nfactors, rotation, subspace, robust, fa, bayes_fa, dfm,
               regression, stats) and portfolio layer (io, factors, exposures, dynamics, qp,
               construction, backtest, shocks, research, paths); data layer (sources, membership,
-              frozen, frozenfix, alpaca, overlap, spinoffs, adjcheck, build)
+              frozen, frozenfix, alpaca, overlap, spinoffs, adjcheck, eia_api, build)
 app/          Streamlit dashboard and Plotly chart builders
 web/          static web terminal (JavaScript engine port, SVG charts, public-data bundle, parity test)
 scripts/      data refresh and build, proxy test, experiments, analysis, figures, web export
-tests/        178 tests (engine checked against numpy / scipy / scikit-learn / statsmodels; parsers and
+tests/        197 tests (engine checked against numpy / scipy / scikit-learn / statsmodels; parsers and
               downloads tested offline with mocked responses, no keys needed)
 reports/      pre-registration, experiment reports, figures
 samples/      public sample data (Ken French industries)

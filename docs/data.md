@@ -4,7 +4,9 @@ Two kinds of data feed the factor library:
 
 - **Public sources**, downloaded by `scripts/refresh_data.py` (module `hfd.sources`) into
   `data/raw/public`. Each one's robots.txt allows these paths (checked 2026-12-09). Requests carry a
-  generic User-Agent.
+  generic User-Agent. One public source needs a key: EIA's API v2, which the electricity series uses
+  once its match test has passed (`hfd.eia_api`). It needs the user's free key, `EIA_API_KEY` (README,
+  "EIA key").
 - **Local-only data**, never redistributed: caches that sibling projects on the author's machine fetched
   earlier (CRSP via WRDS, read in place; Yahoo, copied once into `data/raw/local/yahoo_frozen`) and
   Alpaca prices downloaded with the user's own key (`data/raw/local/alpaca`). Set `HFD_SOURCES` to
@@ -25,7 +27,7 @@ terminal), each factor's first and last date, and the checks below.
 | Gurkaynak-Sack-Wright zero-coupon yields | [Federal Reserve](https://www.federalreserve.gov/data/nominal-yield-curve.htm) `feds200628.csv` | 10y from 1971-08 .. 2026-12-04 | RATES | No |
 | Daily par yield curve, nominal and real (TIPS) | [U.S. Treasury](https://home.treasury.gov/policy-issues/financing-the-government/interest-rate-statistics), one CSV per year from 2003 | 2003-01 .. 2026-12-11 | INFL_TSY (10y nominal minus 10y real); RF after the French data (3-month bill) | No |
 | Cushing WTI spot price, daily | [EIA](https://www.eia.gov/dnav/pet/hist/RWTCD.htm) `RWTCd.xls` | 1986-01 .. 2026-12-08 | OIL_EIA, and OIL in the local library | No |
-| Retail electricity sales by state, monthly | [EIA-861M](https://www.eia.gov/electricity/data/eia861m/) `sales_revenue.xlsx` | 2010-01 .. 2026-09 | electricity demand: 12-month log growth of US sales and its monthly change ("news") | No |
+| Retail electricity sales by state, monthly | [EIA-861M](https://www.eia.gov/electricity/data/eia861m/) `sales_revenue.xlsx`; after the match test below has passed, the same data from EIA's API v2 (route `electricity/retail-sales`, free key) | 2010-01 .. 2026-09 (file) | electricity demand: 12-month log growth of US sales and its monthly change ("news") | No |
 | BAA10Y, T10YIE, DGS3MO | FRED (answers intermittently; a failed fetch keeps the previous copy, and contagion-lab's copy is used if it ends later) | 1986 / 2003 / 1981 .. 2026-12-10 | CREDIT, INFLATION (local only) | No |
 | S&P 500 constituents (ticker, GICS sector and sub-industry) and index changes | Wikipedia article pages `List_of_S&P_500_companies` and `Historical_components_of_the_S&P_500` (only /wiki/ pages: robots.txt disallows /w/ and /api/ and is checked before each download; `hfd.membership`) | as of the download | which stocks make up the GICS sector factors, SEMIS and the local panel | No |
 
@@ -43,6 +45,26 @@ manifest (`checks.revision_vs_previous`) and warns above 1 point.
 The Ken French library is updated once a month, a few weeks after the month closes; the daily
 trading calendar is the French calendar, extended past the last French day with weekdays minus the
 regular NYSE holidays (`hfd.sources.nyse_days`; unscheduled closures are not known there).
+
+**Electricity sales, file or API.** Since the run of 2026-12-24, www.eia.gov refuses the EIA-861M file
+download (HTTP 403). The last download that worked was on 2026-12-17, and it was unchanged from the
+copy of 2026-12-10, so with the file the series ends at 2026-09. EIA's API v2 serves the same survey
+data with a free key.
+
+- **The match test:** [eia_api_rule.md](eia_api_rule.md) (rule `eia-api-match-v1`, committed before
+  any request to the API) decides once whether the API replaces the file. The API's sum over the 50
+  states and DC (all sectors, million kWh x 1,000 = MWh) must match the stored file in every month from
+  2010-01 to 2026-09. The bar is 0.1% in the 192 months the file marks Final and 2% in its 9
+  Preliminary months (2026-01 to 2026-09), which EIA revises.
+- **On a pass:** the refresh downloads every month from 2010-01 from the API whenever the key is set,
+  and no longer downloads the file. Each download is checked before it replaces the stored copy
+  (`data/raw/public/eia/retail_sales_api.csv`): the units, all 51 states in every month, and numeric
+  values. A failed or rejected download keeps the previous copy.
+- **Without a key, before the test, or on a fail:** the refresh downloads the file as before, and a
+  failed download keeps the previous copy. After a pass, a run without the key keeps the stored API
+  copy. In every case the log says why the API was not used.
+- **In the manifest:** `sources.eia_861m.via` and `electricity_source` say which source the build
+  used.
 
 ## Local-only sources
 

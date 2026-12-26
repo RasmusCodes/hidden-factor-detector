@@ -3,7 +3,8 @@ panel and GICS factors, the samples, and manifest.json.
 
 Public series are read from data/raw/public, downloaded by scripts/refresh_data.py (see hfd.sources):
 Ken French factors, momentum, 49 industries and 6 size / book-to-market portfolios; the Fed GSW zero
-curve; Treasury nominal and real par yields; the EIA WTI spot price and EIA-861M electricity sales;
+curve; Treasury nominal and real par yields; the EIA WTI spot price and EIA-861M electricity sales
+(from EIA's API v2 once the match test of docs/eia_api_rule.md has passed, else from the file; hfd.eia_api);
 FRED BAA10Y and T10YIE when a copy exists (FRED is intermittent: of this project's copy and
 contagion-lab's, the one with the later end date is used); S&P 500 membership and GICS labels from
 Wikipedia's /wiki/ pages (hfd.membership).
@@ -41,7 +42,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from . import adjcheck
+from . import adjcheck, eia_api
 from . import alpaca as AL
 from . import factors as fl
 from . import frozen, frozenfix, membership, spinoffs
@@ -229,8 +230,11 @@ def build(out: Path, raw: Path = PUBLIC_RAW, samples: Path | None = SAMPLES,
     nom, real = tsy["nominal"], tsy["real"]
     wti = S.parse_eia_wti(raw / "eia" / "RWTCd.xls")
     source("eia_wti", raw / "eia" / "RWTCd.xls", _end(wti), ("eia_wti",))
-    sales = S.parse_eia_861m(raw / "eia" / "sales_revenue.xlsx")
-    source("eia_861m", raw / "eia" / "sales_revenue.xlsx", _end(sales), ("eia_861m",))
+    # electricity sales: the EIA API copy once its match test has passed (docs/eia_api_rule.md), else the file
+    sales, elec = eia_api.electricity_sales(raw)
+    source("eia_861m", elec["path"], _end(sales), (elec["fetch_key"],), note=elec["note"])
+    man["sources"]["eia_861m"]["via"] = elec["via"]
+    man["electricity_source"] = {"via": elec["via"], "rule": elec["rule"], "note": elec["note"]}
     gaps = {"fed_gsw": _max_gap(gsw["10.0"].dropna().index), "treasury_nominal": _max_gap(nom["10 Yr"].dropna().index),
             "treasury_real": _max_gap(real["10 YR"].dropna().index), "eia_wti": _max_gap(wti.index)}
     man["checks"]["max_gap_days_since_2003"] = gaps

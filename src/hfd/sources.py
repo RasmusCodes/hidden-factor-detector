@@ -9,8 +9,10 @@ its robots.txt allows these paths (checked 2026-12-09):
   U.S. Treasury             daily par yield curve and real (TIPS) par yield curve, one CSV per year
                             (public domain)
   EIA                       Cushing WTI spot price, daily (RWTC), and EIA-861M retail electricity
-                            sales, monthly (public domain)
-  FRED                      BAA10Y, T10YIE, DGS3MO for the local-only series. FRED often times out
+                            sales, monthly (public domain). Once the match test of docs/eia_api_rule.md
+                            has passed, the electricity series comes from EIA's API v2 instead
+                            (hfd.eia_api, with the user's free key), and fetch_all skips the file.
+  FRED                     BAA10Y, T10YIE, DGS3MO for the local-only series. FRED often times out
                             from this machine, so a failed fetch keeps the previous copy.
   Wikipedia                 S&P 500 constituents and index changes, two /wiki/ article pages
                             (hfd.membership; robots.txt is checked before each download)
@@ -117,9 +119,10 @@ def fetch(url: str, dest: Path, kind: str, expect: str | None = None, timeout: f
     return entry
 
 
-def fetch_all(raw: Path, today: date | None = None, fred: bool = True, log=print) -> dict:
+def fetch_all(raw: Path, today: date | None = None, fred: bool = True, log=print, eia_861m: bool = True) -> dict:
     """Download every public source into raw/ (see the module docstring). Treasury: every missing
-    year, plus the current year (and the previous one in January, for late revisions)."""
+    year, plus the current year (and the previous one in January, for late revisions). eia_861m=False
+    skips the EIA-861M file (the refresh passes it when the series comes from the EIA API)."""
     import requests
     today = today or date.today()
     out: dict[str, dict] = {}
@@ -141,8 +144,11 @@ def fetch_all(raw: Path, today: date | None = None, fred: bool = True, log=print
                     log(f"  treasury {kind} {year}: {e['status']}")
         out["eia_wti"] = fetch(EIA_WTI_URL, raw / "eia" / "RWTCd.xls", "xls", session=s)
         log(f"  eia wti: {out['eia_wti']['status']}")
-        out["eia_861m"] = fetch(EIA_861M_URL, raw / "eia" / "sales_revenue.xlsx", "xlsx", session=s)
-        log(f"  eia 861m: {out['eia_861m']['status']}")
+        if eia_861m:
+            out["eia_861m"] = fetch(EIA_861M_URL, raw / "eia" / "sales_revenue.xlsx", "xlsx", session=s)
+            log(f"  eia 861m: {out['eia_861m']['status']}")
+        else:
+            log("  eia 861m: file not downloaded (the series comes from the EIA API)")
         if fred:
             for sid in FRED_IDS:
                 out[f"fred_{sid}"] = fetch(FRED_URL.format(sid=sid), raw / "fred" / f"{sid}.csv", "csv",
@@ -261,6 +267,29 @@ def parse_eia_861m(path: Path) -> pd.Series:
     return s.sort_index().rename("ELEC_SALES_MWH")
 
 
+def eia_861m_status(raw: pd.DataFrame) -> pd.Series:
+    """The Data Status of each month (Final or Preliminary; 'mixed' when its states differ) from the
+    'Monthly-States' sheet read without a header; index = month end, as parse_eia_861m."""
+    head = raw.iloc[2].astype(str).str.strip().str.lower()
+    col = [j for j in range(raw.shape[1]) if head.iloc[j] == "data status"]
+    if len(col) != 1:
+        raise ValueError("EIA-861M: Data Status column not found")
+    body = raw.iloc[3:]
+    year = pd.to_numeric(body[0], errors="coerce")
+    month = pd.to_numeric(body[1], errors="coerce")
+    ok = year.notna() & month.notna()
+    st = body.loc[ok, col[0]].astype(str).str.strip()
+    idx = pd.to_datetime(dict(year=year[ok].astype(int), month=month[ok].astype(int), day=1))
+    s = st.groupby(idx.to_numpy()).agg(lambda v: v.iloc[0] if v.nunique() == 1 else "mixed")
+    s.index = pd.DatetimeIndex(s.index).to_period("M").to_timestamp("M")
+    return s.astype(object).sort_index().rename("DATA_STATUS")
+
+
+def parse_eia_861m_status(path: Path) -> pd.Series:
+    """The Data Status of each month of an EIA-861M file (eia_861m_status)."""
+    return eia_861m_status(pd.read_excel(path, sheet_name="Monthly-States", header=None, engine="calamine"))
+
+
 def parse_fred(path: Path) -> pd.Series:
     d = pd.read_csv(path)
     s = pd.to_numeric(d.iloc[:, 1], errors="coerce")
@@ -365,5 +394,6 @@ def nyse_days(start, end) -> pd.DatetimeIndex:
 
 
 __all__ = ["fetch", "fetch_all", "write_fetch_log", "parse_french_zip", "parse_french_text", "parse_gsw",
-           "parse_treasury", "parse_eia_wti", "parse_eia_861m", "parse_fred", "price_returns", "on_calendar",
+           "parse_treasury", "parse_eia_wti", "parse_eia_861m", "eia_861m_status", "parse_eia_861m_status",
+           "parse_fred", "price_returns", "on_calendar",
            "on_calendar_changes", "yoy_growth", "nyse_holidays", "nyse_days", "sha256", "FRENCH_FILES", "FRED_IDS"]

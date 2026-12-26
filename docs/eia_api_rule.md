@@ -25,6 +25,9 @@ thresholds are not changed after the numbers are seen. Rule id: `eia-api-match-v
   returned is an error, not a partial answer.
 - **Units:** the API gives sales in million kilowatt hours; 1 million kWh = 1,000 MWh, so the API
   values are multiplied by 1,000. Every row must carry the units `million kilowatt hours`.
+  *Clarified on 2026-12-27, still before any request to the API:* the label is compared without case,
+  spaces, hyphens or underscores. Other names of the same unit also count (`million kWh`,
+  `gigawatt hours`, `GWh`), so a change of spelling cannot fail M1. Any other unit fails it.
 - **API series:** the sum over the 51 state rows in each month, in MWh. A month counts only when all
   51 have a number. This is the file side's definition, so the test compares like with like.
 - **Difference:** for each month, the relative difference API / file - 1.
@@ -35,7 +38,7 @@ reported for information. It is not a criterion, and the series uses the state s
 ## Criteria (all three must hold)
 
 - **M1, coverage and units:** every month from 2010-01 to 2026-09 has all 51 state rows with a
-  numeric sales value, and every row is in million kilowatt hours.
+  numeric sales value, and every row is in million kilowatt hours (as clarified above).
 - **M2, final months:** in each of the 192 months marked Final (2010-01 to 2025-12),
   |API / file - 1| ≤ 0.1%.
 - **M3, preliminary months:** in each of the 9 months marked Preliminary (2026-01 to 2026-09),

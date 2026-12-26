@@ -139,11 +139,11 @@ def keys_file_path(setting: Path | None = None) -> Path | None:
     return None
 
 
-def read_keys_file(path: Path | None) -> dict[str, str]:
-    """APCA_API_KEY_ID and APCA_API_SECRET_KEY from a dotenv file: NAME=value lines, with `export`,
-    quotes and comments allowed; the last definition wins. Every other line is skipped without keeping
-    anything from it. A missing or unreadable file gives {}. Nothing is copied: the values go back to the
-    caller only."""
+def read_keys_file(path: Path | None, names=(KEY_ID, KEY_SECRET)) -> dict[str, str]:
+    """The variables `names` (APCA_API_KEY_ID and APCA_API_SECRET_KEY unless given; hfd.eia_api asks for
+    EIA_API_KEY alone) from a dotenv file: NAME=value lines, with `export`, quotes and comments allowed;
+    the last definition wins. Every other line is skipped without keeping anything from it. A missing or
+    unreadable file gives {}. Nothing is copied: the values go back to the caller only."""
     if path is None:
         return {}
     try:
@@ -155,7 +155,7 @@ def read_keys_file(path: Path | None) -> dict[str, str]:
         s = re.sub(r"^export\s+", "", line.strip())
         name, eq, value = s.partition("=")
         name = name.strip()
-        if not eq or name not in (KEY_ID, KEY_SECRET):
+        if not eq or name not in names:
             continue
         value = value.strip()
         if value[:1] in ("'", '"'):
