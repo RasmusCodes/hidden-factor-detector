@@ -52,19 +52,25 @@ copy of 2026-12-10, so with the file the series ends at 2026-09. EIA's API v2 se
 data with a free key.
 
 - **The match test:** [eia_api_rule.md](eia_api_rule.md) (rule `eia-api-match-v1`, committed before
-  any request to the API) decides once whether the API replaces the file. The API's sum over the 50
-  states and DC (all sectors, million kWh x 1,000 = MWh) must match the stored file in every month from
+  any request to the API) decides whether the API replaces the file. The API's sum over the 50 states
+  and DC (all sectors, million kWh x 1,000 = MWh) must match the stored file in every month from
   2010-01 to 2026-09. The bar is 0.1% in the 192 months the file marks Final and 2% in its 9
   Preliminary months (2026-01 to 2026-09), which EIA revises.
+- **Retried weekly:** the first attempt, on 2026-12-27, was refused (HTTP 403), so the test has no
+  result yet. While that lasts and the key is set, each weekly refresh makes one attempt, sending each
+  request once (the rule's "Weekly retry" note). No result (refused, or a download or parse error)
+  keeps the file, and the next week's run tries again. A pass switches to the API in the same run; a
+  fail is recorded and keeps the file for good.
 - **On a pass:** the refresh downloads every month from 2010-01 from the API whenever the key is set,
   and no longer downloads the file. Each download is checked before it replaces the stored copy
   (`data/raw/public/eia/retail_sales_api.csv`): the units, all 51 states in every month, and numeric
   values. A failed or rejected download keeps the previous copy.
-- **Without a key, before the test, or on a fail:** the refresh downloads the file as before, and a
+- **Without a key, before a pass, or on a fail:** the refresh downloads the file as before, and a
   failed download keeps the previous copy. After a pass, a run without the key keeps the stored API
   copy. In every case the log says why the API was not used.
 - **In the manifest:** `sources.eia_861m.via` and `electricity_source` say which source the build
-  used.
+  used. `electricity_source.match_attempts` lists every attempt at the match test: its time, how it
+  ran, its outcome, the number of requests and a short reason, never the key or a URL.
 
 ## Local-only sources
 

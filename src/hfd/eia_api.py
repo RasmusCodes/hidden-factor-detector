@@ -3,11 +3,14 @@ file download is refused.
 
 The refresh downloaded EIA-861M as the file sales_revenue.xlsx from www.eia.gov (hfd.sources). Since
 the run of 2026-12-24 that download gets HTTP 403. EIA's API v2 serves the same survey data (route
-electricity/retail-sales) with a free key. Whether the API replaces the file is decided once, by the
-match test fixed in docs/eia_api_rule.md (rule eia-api-match-v1, scripts/eia_api_match_test.py): the
-API's 51-state sum of all-sector sales must match the stored file over 2010-01 to 2026-09, within 0.1%
-in the months the file marks Final and 2% in its Preliminary months. Until the test has passed, the
-refresh keeps the file source. After a pass it downloads the series from the API whenever a key is
+electricity/retail-sales) with a free key. Whether the API replaces the file is decided by the match
+test fixed in docs/eia_api_rule.md (rule eia-api-match-v1): the API's 51-state sum of all-sector sales
+must match the stored file over 2010-01 to 2026-09, within 0.1% in the months the file marks Final and
+2% in its Preliminary months. While the test has no result and a key is present, each refresh makes
+one attempt at it (refresh_step -> attempt_match; scripts/eia_api_match_test.py makes the same attempt
+by hand), sending each request once. No result (refused, or a download or parse error) keeps the file,
+and the next refresh tries again; a pass switches the series to the API in the same run; a fail keeps
+the file for good. After a pass the refresh downloads the series from the API whenever a key is
 present, and the build uses the API copy.
 
 Key: EIA_API_KEY, from this process's environment, else the user environment in the registry (for a
@@ -22,12 +25,14 @@ or written.
 
 Requests: EIA returns at most 5,000 rows a request, so the months are asked for in 5-year blocks of at
 most 3,120 rows. Calls are at least a second apart (EIA asks API users to stay under about 9,000
-requests an hour and 5 a second). HTTP 429 and server errors are retried with back-off, following
-Retry-After when given. Requests carry the generic User-Agent of hfd.sources.
+requests an hour and 5 a second). In the weekly download after a pass, HTTP 429 and server errors are
+retried with back-off, following Retry-After when given; an attempt at the match test sends each
+request once. Requests carry the generic User-Agent of hfd.sources.
 
 Store (data/raw/public/eia, never committed): retail_sales_api.csv holds the rows of the last good
-download; api_match_result.json holds the match test's result; reference/ keeps a copy of the file the
-rule compares against.
+download; api_match_result.json holds the match test's result; api_match_attempts.json lists every
+attempt at the test (time, how it ran, outcome, number of requests, a short reason without the key or
+any URL); reference/ keeps a copy of the file the rule compares against.
 """
 from __future__ import annotations
 
@@ -69,8 +74,11 @@ MAX_RETRIES = 4
 FILE_NAME = "sales_revenue.xlsx"
 STORE_FILE = "retail_sales_api.csv"
 RESULT_FILE = "api_match_result.json"
+ATTEMPTS_FILE = "api_match_attempts.json"
 REFERENCE_DIR = "reference"
 FETCH_KEY = "eia_api"                    # its key in fetch_log.json
+ATTEMPT_KEY = "eia_api_match"            # the last attempt at the match test in fetch_log.json
+WEEKLY, BY_HAND = "weekly refresh", "by hand"   # how an attempt ran
 VIA_API = "EIA API v2 (electricity/retail-sales)"
 VIA_FILE = "EIA-861M file (sales_revenue.xlsx)"
 NO_KEY = f"{KEY_VAR} is not set (README, 'EIA key')"
@@ -198,7 +206,8 @@ class Client:
                     raise EIAError(scrub(f"HTTP {r.status_code}: {r.text[:300]}", self._key))
             if attempt < self.max_retries:
                 self._sleep(wait)
-        raise EIAError(f"gave up after {self.max_retries + 1} attempts: {err}")
+        n = self.max_retries + 1
+        raise EIAError(f"gave up after {n} attempt{'s' if n != 1 else ''}: {err}")
 
 
 # ---------------------------------------------------------------------------------------------
@@ -469,8 +478,177 @@ def summary(res: dict) -> list[str]:
 
 
 # ---------------------------------------------------------------------------------------------
+# attempts at the match test (docs/eia_api_rule.md, "Weekly retry")
+# ---------------------------------------------------------------------------------------------
+
+_URL = re.compile(r"(?i)\b(?:https?://|www\.)[^\s\"'<>]*|/[^\s\"'<>]*\?[^\s\"'<>]*")
+_TAG = re.compile(r"<[^<>]{0,300}>")
+_TITLE = re.compile(r"(?is)<title>\s*([^<]{1,80}?)\s*</title>")
+_CODE = re.compile(r"\"code\"\s*:\s*\"([A-Za-z_]{3,40})\"")
+
+
+def plain(text, key: str | None = None, limit: int = 200) -> str:
+    """text for a log or a record: without the key, URLs (any address, or a path with a query) and HTML
+    tags, on one line, at most `limit` characters."""
+    t = _URL.sub("[url]", scrub(str(text), key))
+    t = _TAG.sub(" ", t)
+    return re.sub(r"\s+", " ", t).strip()[:limit]
+
+
+def no_result_reason(exc: BaseException, key: str | None = None) -> str:
+    """Why an attempt gave no result, in a few words: 'refused: HTTP 403 (Access Denied)' when the server
+    refused a request (with the page title or the API's error code, when there is one), else
+    'error: <type>: <message>'. Never the key or a URL."""
+    text = str(exc)
+    m = re.match(r"HTTP (4\d\d)\b", text)
+    if isinstance(exc, EIAError) and m:
+        t, code = _TITLE.search(text), _CODE.search(text)
+        what = plain(t.group(1), key, 60) if t else (code.group(1) if code else "")
+        return f"refused: HTTP {m.group(1)}" + (f" ({what})" if what else "")
+    return "error: " + plain(f"{type(exc).__name__}: {text}", key)
+
+
+def criteria_line(res: dict) -> str:
+    """'M1 pass, M2 FAIL (3 months), M3 pass': the criteria of a result in a few words."""
+    out = []
+    for name, field in (("M1", "months_missing_in_api"), ("M2", "months_outside"), ("M3", "months_outside")):
+        r = res[name]
+        n = len(r.get(field) or [])
+        out.append(f"{name} {'pass' if r['passed'] else 'FAIL'}"
+                   + (f" ({n} month{'s' if n != 1 else ''})" if not r["passed"] and n else ""))
+    return ", ".join(out)
+
+
+def attempts_path(raw) -> Path:
+    return Path(raw) / "eia" / ATTEMPTS_FILE
+
+
+def _read_attempts(p: Path) -> list | None:
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, list) else None
+
+
+def load_attempts(raw) -> list[dict]:
+    """Every recorded attempt at the match test, oldest first ([] when there is none, or the file cannot
+    be read)."""
+    p = attempts_path(raw)
+    return (_read_attempts(p) or []) if p.exists() else []
+
+
+def record_attempt(raw, rec: dict) -> None:
+    """Add one attempt to the attempts file, atomically. A file that cannot be read is moved aside
+    (.unreadable), never overwritten."""
+    p = attempts_path(raw)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    old: list = []
+    if p.exists():
+        old = _read_attempts(p)
+        if old is None:
+            p.replace(p.with_suffix(".unreadable"))
+            old = []
+    tmp = p.with_suffix(".part")
+    tmp.write_text(json.dumps(old + [rec], indent=1), encoding="utf-8")
+    tmp.replace(p)
+
+
+def attempt_match(raw, key: str, how: str = WEEKLY, session=None, today=None, log=print,
+                  sha: str = REFERENCE_SHA256, sleep=time.sleep, clock=time.monotonic) -> dict:
+    """One attempt at the match test (docs/eia_api_rule.md, 'Weekly retry'). Each request is sent once:
+    the first refusal or error ends the attempt. The attempt is recorded (api_match_attempts.json) and
+    returned. Outcome 'pass' (exit 0) or 'fail' (exit 1): run_match saved the result and the rows.
+    Outcome 'no result' (exit 2: refused, or a download or parse error): nothing else is written, so a
+    later run tries again. FileExistsError when a result exists."""
+    raw = Path(raw)
+    if result_path(raw).exists():
+        raise FileExistsError(f"the match test has a result already ({RESULT_FILE}); no more attempts")
+    client = Client(key, session=session, max_retries=0, sleep=sleep, clock=clock)
+    rec = {"utc": datetime.now(timezone.utc).isoformat(timespec="seconds"), "how": how, "rule": RULE_ID}
+    try:
+        res = run_match(raw, client, today=today, log=log, sha=sha)
+    except Exception as exc:                          # no result: only this record is written
+        rec.update(outcome="no result", exit=2, requests=int(client.calls), reason=no_result_reason(exc, key))
+    else:
+        rec.update(outcome="pass" if res["passed"] else "fail", exit=0 if res["passed"] else 1,
+                   requests=int(res["requests"]), reason=criteria_line(res))
+    record_attempt(raw, rec)
+    return rec
+
+
+_ATTEMPT_STATUS = {"pass": "passed", "fail": "failed", "no result": "no result"}
+
+
+def attempt_entry(rec: dict) -> dict:
+    """The fetch-log entry of an attempt: the route and the outcome, never a URL."""
+    return {"route": ROUTE, "fetched_utc": rec["utc"], "status": _ATTEMPT_STATUS[rec["outcome"]],
+            **{k: rec[k] for k in ("outcome", "exit", "requests", "reason", "how", "rule")}}
+
+
+def stored_entry(raw, rec: dict) -> dict:
+    """{FETCH_KEY: entry} for the API copy that a passing attempt stored, as the weekly download would
+    log it (the build takes the source's date from it)."""
+    store = store_path(raw)
+    rows = load_rows(store)
+    return {FETCH_KEY: {"url": API_URL, "route": ROUTE, "path": str(store), "fetched_utc": rec["utc"], "status": "updated",
+                        "rows": int(len(rows)), "first": str(rows["period"].min()), "last": str(rows["period"].max()),
+                        "sha256": S.sha256(store), "requests": int(rec["requests"]), "note": "downloaded by the match test"}}
+
+
+# ---------------------------------------------------------------------------------------------
 # the refresh and the build
 # ---------------------------------------------------------------------------------------------
+
+def refresh_step(raw, today=None, log=print, env=None, reg=None, kf=None, session=None,
+                 sha: str = REFERENCE_SHA256, sleep=time.sleep, clock=time.monotonic) -> tuple[bool, dict]:
+    """The electricity part of a refresh, run before the other downloads (scripts/refresh_data.py).
+    Returns (skip the EIA-861M file download?, fetch-log entries).
+
+    - No result yet: with a key, one attempt at the match test (attempt_match). A pass switches to the
+      API in this run (the attempt's rows are the stored copy); a fail keeps the file for good; no
+      result keeps the file, and the next refresh tries again. Without a key there is no attempt.
+    - Passed before: with a key, the weekly API download (refresh); without one, the stored API copy
+      stays in use (the file is downloaded as before).
+    - Failed before: the file, and no request to the API.
+    """
+    raw = Path(raw)
+    res = load_result(raw)
+    key, where = key_lookup(env, reg, kf)
+    use_file = "the EIA-861M file is used (a failed download keeps the previous copy)"
+    if res is None:
+        if key is None:
+            log(f"  eia api: no attempt at the match test ({NO_KEY}); {use_file}")
+            return False, {}
+        log(f"  eia api: the match test has no result yet: one attempt, each request sent once (key from the {where})")
+        rec = attempt_match(raw, key, WEEKLY, session=session, today=today, log=lambda m: log(f"  eia api: {m}"),
+                            sha=sha, sleep=sleep, clock=clock)
+        entries = {ATTEMPT_KEY: attempt_entry(rec)}
+        if rec["outcome"] == "pass":
+            entries.update(stored_entry(raw, rec))
+            e = entries[FETCH_KEY]
+            log(f"  eia api: match test PASSED ({rec['reason']}); electricity sales come from the API from this run "
+                f"on (months {e['first']} to {e['last']}); the EIA-861M file is not downloaded")
+            return True, entries
+        if rec["outcome"] == "fail":
+            log(f"  eia api: match test FAILED ({rec['reason']}); no more attempts; {use_file}")
+        else:
+            n = rec["requests"]
+            log(f"  eia api: no result ({rec['reason']}; {n} request{'s' if n != 1 else ''}); {use_file}; "
+                "the next refresh tries again")
+        return False, entries
+    if not res.get("passed"):
+        log(f"  eia api: not used: the match test of {_day(res)} failed (docs/eia_api_rule.md); {use_file}")
+        return False, {}
+    if key is None:
+        why = f"not used: {NO_KEY}"
+        if store_path(raw).exists():
+            log(f"  eia api: {why}; the stored API copy stays in use")
+            return False, not_refreshed(raw, why)
+        log(f"  eia api: {why}; no API copy is stored, so {use_file}")
+        return False, {}
+    return True, refresh(raw, client=Client(key, session=session, sleep=sleep, clock=clock), today=today, log=log)
+
 
 def use_api(raw, env=None, reg=None, kf=None) -> tuple[bool, str]:
     """(download from the API?, why): only with a key and after the match test has passed."""
@@ -481,7 +659,8 @@ def use_api(raw, env=None, reg=None, kf=None) -> tuple[bool, str]:
     if where == "not set":
         return False, f"not used: {NO_KEY}"
     if res is None:
-        return False, "not used: the key is set, but the match test has not run (scripts/eia_api_match_test.py)"
+        return False, ("not used: the key is set, but the match test has no result yet (each refresh makes "
+                       "one attempt; docs/eia_api_rule.md)")
     return True, f"used: the match test passed on {_day(res)}; key from the {where}"
 
 
@@ -530,26 +709,29 @@ def refresh(raw, client: Client | None = None, today=None, log=print, env=None, 
 
 def electricity_sales(raw) -> tuple[pd.Series, dict]:
     """The series the build uses, and where it came from: the API copy once the match test has passed,
-    else the EIA-861M file."""
+    else the EIA-861M file. The info also lists every attempt at the match test (for the manifest)."""
     raw = Path(raw)
-    res, store = load_result(raw), store_path(raw)
+    res, store, attempts = load_result(raw), store_path(raw), load_attempts(raw)
     if res and res.get("passed") and store.exists():
         return us_total_mwh(load_rows(store)), {
-            "via": VIA_API, "path": store, "fetch_key": FETCH_KEY, "rule": RULE_ID,
+            "via": VIA_API, "path": store, "fetch_key": FETCH_KEY, "rule": RULE_ID, "attempts": attempts,
             "note": f"EIA API: the match test ({RULE_ID}) passed on {_day(res)}"}
     if res is None:
-        why = "the EIA API match test has not run"
+        why = "the EIA API match test has no result yet"
     elif not res.get("passed"):
         why = f"the EIA API match test of {_day(res)} failed"
     else:
         why = "the EIA API match test passed, but no API copy is stored yet"
     path = raw / "eia" / FILE_NAME
     return S.parse_eia_861m(path), {"via": VIA_FILE, "path": path, "fetch_key": "eia_861m", "rule": RULE_ID,
-                                    "note": f"EIA-861M file: {why}"}
+                                    "attempts": attempts, "note": f"EIA-861M file: {why}"}
 
 
 __all__ = ["Client", "EIAError", "key_lookup", "key_status", "load_key", "scrub", "blocks", "block_params",
            "fetch_rows", "units_ok", "check_rows", "us_total_mwh", "us_row_mwh", "tidy", "save_rows", "load_rows",
            "store_path", "result_path", "load_result", "reference_file", "match", "run_match", "summary",
+           "plain", "no_result_reason", "criteria_line", "attempts_path", "load_attempts", "record_attempt",
+           "attempt_match", "attempt_entry", "stored_entry", "refresh_step",
            "use_api", "api_copy_in_use", "not_refreshed", "refresh", "electricity_sales", "RULE_ID", "API_URL",
-           "KEY_VAR", "STATES", "UNITS", "WINDOW", "FINAL_TOL", "PRELIM_TOL", "REFERENCE_SHA256"]
+           "KEY_VAR", "STATES", "UNITS", "WINDOW", "FINAL_TOL", "PRELIM_TOL", "REFERENCE_SHA256", "ATTEMPT_KEY",
+           "WEEKLY", "BY_HAND"]

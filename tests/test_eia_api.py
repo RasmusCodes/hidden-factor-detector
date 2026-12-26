@@ -2,6 +2,7 @@
 fake sessions and fake answers only; nothing here reaches the network or a real key."""
 import importlib.util
 import json
+import sys
 from datetime import date
 from pathlib import Path
 
@@ -92,6 +93,45 @@ class Clock:
     def sleep(self, s):
         self.sleeps.append(s)
         self.t += s
+
+
+# EIA's edge refused the first attempt (2026-12-27) with a page like this; here it echoes the key too
+AKAMAI = ('<HTML><HEAD>\n<TITLE>Access Denied</TITLE>\n</HEAD><BODY>\n<H1>Access Denied</H1>\n \nYou don\'t have '
+          f'permission to access "http://api-a.eia.gov/v2/electricity/retail-sales/data/?api_key={FAKE}&amp;'
+          'frequency=monthly" on this server.<P>\nReference #18.0.0\n</BODY>\n</HTML>\n')
+
+
+class ApiSession:
+    """A requests-like session that answers like the API from `rows`, or, without rows, refuses every
+    request the way EIA's edge did."""
+
+    def __init__(self, rows=None):
+        self.api, self.calls = (FakeAPI(rows) if rows is not None else None), []
+
+    def get(self, url, params=None, headers=None, timeout=None):
+        params = list(params)
+        self.calls.append({"url": url, "params": params, "headers": dict(headers)})
+        if self.api is None:
+            return Resp(403, text=AKAMAI)
+        return Resp(200, self.api.get([(k, v) for k, v in params if k != "api_key"]))
+
+
+def reference(tmp_path, monkeypatch, sales, status) -> str:
+    """A stand-in for the stored file in tmp_path/eia (its parsers replaced); returns its SHA-256."""
+    ref = tmp_path / "eia" / "sales_revenue.xlsx"
+    ref.parent.mkdir(parents=True, exist_ok=True)
+    ref.write_bytes(b"PK stand-in for the stored file")
+    monkeypatch.setattr(S, "parse_eia_861m", lambda p: sales)
+    monkeypatch.setattr(S, "parse_eia_861m_status", lambda p: status)
+    return S.sha256(ref)
+
+
+def step(raw, session, sha, lines, today="2026-12-31"):
+    """One refresh's electricity step with the fake key, a fake session and a fake clock."""
+    clock = Clock()
+    out = E.refresh_step(raw, today=today, log=lines.append, env={E.KEY_VAR: FAKE}, session=session, sha=sha,
+                         sleep=clock.sleep, clock=clock.now)
+    return (*out, clock)
 
 
 def test_constants_follow_the_rule():
@@ -302,7 +342,7 @@ def test_run_match_runs_once_and_stores_only_the_parsed_rows(tmp_path, monkeypat
 def test_the_api_is_used_only_with_a_key_and_after_a_pass(tmp_path):
     env = {E.KEY_VAR: FAKE}
     on, why = E.use_api(tmp_path, env=env)
-    assert not on and "has not run" in why
+    assert not on and "no result yet" in why
     p = E.result_path(tmp_path)
     p.parent.mkdir(parents=True)
     p.write_text(json.dumps({"passed": False, "run_utc": "2026-12-28T10:00:00+00:00"}), encoding="utf-8")
@@ -319,7 +359,8 @@ def test_the_build_takes_the_api_copy_only_after_a_pass(tmp_path, monkeypatch):
     marker = pd.Series([1.0], index=E._month_end(["2026-09"]), name="ELEC_SALES_MWH")
     monkeypatch.setattr(S, "parse_eia_861m", lambda p: marker)
     s, info = E.electricity_sales(tmp_path)
-    assert s is marker and info["via"] == E.VIA_FILE and info["fetch_key"] == "eia_861m" and "has not run" in info["note"]
+    assert s is marker and info["via"] == E.VIA_FILE and info["fetch_key"] == "eia_861m" and "no result yet" in info["note"]
+    assert info["attempts"] == []
     E.save_rows(api_rows(sales), E.store_path(tmp_path))
     E.result_path(tmp_path).write_text(json.dumps({"passed": False, "run_utc": "2026-12-28T10:00:00+00:00"}), encoding="utf-8")
     s, info = E.electricity_sales(tmp_path)
@@ -370,11 +411,162 @@ def test_match_script_runs_once(tmp_path, monkeypatch, capsys):
     spec.loader.exec_module(mod)
     monkeypatch.setattr(mod, "PUBLIC_RAW", tmp_path)
     assert mod.main() == 3                                           # no key
-    monkeypatch.setattr(E, "Client", lambda *a, **k: pytest.fail("no download once a result exists"))
     sales, status = file_side()
+    sha = reference(tmp_path, monkeypatch, sales, status)
+    clock, real = Clock(), E.attempt_match                           # by hand: the same single attempt
+    monkeypatch.setattr(E, "attempt_match", lambda raw, key, how, log: real(
+        raw, key, how, session=ApiSession(), log=log, sha=sha, sleep=clock.sleep, clock=clock.now))
+    monkeypatch.setenv(E.KEY_VAR, FAKE)
+    assert mod.main() == 2
+    out = capsys.readouterr().out
+    assert "refused: HTTP 403 (Access Denied)" in out and "process environment" in out and FAKE not in out
+    assert [(a["how"], a["outcome"], a["requests"]) for a in E.load_attempts(tmp_path)] == [(E.BY_HAND, "no result", 1)]
+    monkeypatch.setattr(E, "Client", lambda *a, **k: pytest.fail("no download once a result exists"))
     res = {**E.match(sales, status, api_rows(sales)), "run_utc": "2026-12-28T10:00:00+00:00"}
-    E.result_path(tmp_path).parent.mkdir(parents=True)
     E.result_path(tmp_path).write_text(json.dumps(res), encoding="utf-8")
     assert mod.main() == 0 and "runs once" in capsys.readouterr().out
     E.result_path(tmp_path).write_text(json.dumps({**res, "passed": False}), encoding="utf-8")
     assert mod.main() == 1
+
+
+# ---- the weekly retry (docs/eia_api_rule.md, "Weekly retry"): one attempt a run, three outcomes ----
+
+def test_a_refused_attempt_keeps_the_file_and_the_next_refresh_tries_again(tmp_path, monkeypatch):
+    sales, status = file_side()
+    sha = reference(tmp_path, monkeypatch, sales, status)
+    lines, texts = [], []
+    for week in ("2026-12-31", "2027-01-07"):
+        sess = ApiSession()
+        skip, entries, clock = step(tmp_path, sess, sha, lines, today=week)
+        assert not skip and len(sess.calls) == 1 and clock.sleeps == []          # one request, no retry
+        e = entries[E.ATTEMPT_KEY]
+        assert (e["status"], e["outcome"], e["exit"], e["requests"], e["how"]) == ("no result", "no result", 2, 1, E.WEEKLY)
+        assert e["reason"] == "refused: HTTP 403 (Access Denied)" and list(entries) == [E.ATTEMPT_KEY]
+        assert E.load_result(tmp_path) is None and not E.store_path(tmp_path).exists()
+        texts.append(json.dumps(entries))
+    assert [a["outcome"] for a in E.load_attempts(tmp_path)] == ["no result", "no result"]
+    assert "the next refresh tries again" in lines[-1] and "EIA-861M file is used" in lines[-1]
+    logged = "\n".join(lines + texts) + E.attempts_path(tmp_path).read_text(encoding="utf-8")
+    for bad in (FAKE, "api_key", "http", "eia.gov"):                   # no key, and no URL at all
+        assert bad not in logged, bad
+    _, info = E.electricity_sales(tmp_path)                           # the build keeps the file
+    assert info["via"] == E.VIA_FILE and "no result yet" in info["note"] and len(info["attempts"]) == 2
+
+
+def test_an_unreadable_answer_or_a_server_error_gives_no_result_without_retries(tmp_path, monkeypatch):
+    sales, status = file_side()
+    sha = reference(tmp_path, monkeypatch, sales, status)
+    answers = [(Resp(200, {"response": {"total": "9999", "data": []}}), "reports 9999 rows"),
+               (Resp(200, {"error": "invalid facet", "request": {"params": {"api_key": FAKE}}}), "no data in the answer"),
+               (Resp(200, text="<html>maintenance</html>"), "not JSON"),
+               (Resp(503, headers={"Retry-After": "1"}), "HTTP 503")]
+    for answer, words in answers:
+        sess, lines = Session([answer]), []
+        skip, entries, clock = step(tmp_path, sess, sha, lines)
+        e = entries[E.ATTEMPT_KEY]
+        assert not skip and len(sess.calls) == 1 and clock.sleeps == [] and e["exit"] == 2
+        assert e["reason"].startswith("error: EIAError") and words in e["reason"], e["reason"]
+        assert FAKE not in json.dumps(e) + "\n".join(lines)
+    assert E.load_result(tmp_path) is None and len(E.load_attempts(tmp_path)) == len(answers)
+
+
+def test_a_passing_attempt_switches_to_the_api_in_the_same_run(tmp_path, monkeypatch):
+    sales, status = file_side()
+    sha = reference(tmp_path, monkeypatch, sales, status)
+    later = pd.Series([3.5e8], index=E._month_end(["2026-10"]))
+    rows = E.tidy(pd.concat([api_rows(sales, scale={"2026-03": 1.01}), api_rows(later)]))
+    lines, sess = [], ApiSession(rows)
+    skip, entries, _ = step(tmp_path, sess, sha, lines)
+    assert skip and len(sess.calls) == 4                              # skip: no file download in this run
+    a, f = entries[E.ATTEMPT_KEY], entries[E.FETCH_KEY]
+    assert (a["status"], a["exit"], a["reason"]) == ("passed", 0, "M1 pass, M2 pass, M3 pass")
+    assert f["status"] == "updated" and (f["first"], f["last"], f["requests"]) == ("2010-01", "2026-10", 4)
+    assert E.load_result(tmp_path)["passed"] and FAKE not in json.dumps(entries) + "\n".join(lines)
+    assert "PASSED" in lines[-1]
+    s, info = E.electricity_sales(tmp_path)                           # this run's build uses the API copy
+    assert info["via"] == E.VIA_API and s.dropna().index[-1] == pd.Timestamp("2026-10-31")
+    assert [x["outcome"] for x in info["attempts"]] == ["pass"]
+    sess = ApiSession(rows)                                           # the next week: the usual API download
+    skip, entries, _ = step(tmp_path, sess, sha, lines, today="2027-01-07")
+    assert skip and list(entries) == [E.FETCH_KEY] and entries[E.FETCH_KEY]["status"] == "unchanged"
+    assert len(E.load_attempts(tmp_path)) == 1
+
+
+def test_a_failing_attempt_keeps_the_file_and_no_attempt_follows(tmp_path, monkeypatch):
+    sales, status = file_side()
+    sha = reference(tmp_path, monkeypatch, sales, status)
+    lines = []
+    skip, entries, _ = step(tmp_path, ApiSession(api_rows(sales, scale={"2015-06": 1.01})), sha, lines)
+    a = entries[E.ATTEMPT_KEY]
+    assert not skip and list(entries) == [E.ATTEMPT_KEY]
+    assert (a["status"], a["exit"], a["reason"]) == ("failed", 1, "M1 pass, M2 FAIL (1 month), M3 pass")
+    assert E.load_result(tmp_path)["passed"] is False
+    _, info = E.electricity_sales(tmp_path)
+    assert info["via"] == E.VIA_FILE and "failed" in info["note"]
+    never = Session([])                                               # a request would show in never.calls
+    skip, entries, _ = step(tmp_path, never, sha, lines, today="2027-01-07")
+    assert (skip, entries, never.calls) == (False, {}, []) and len(E.load_attempts(tmp_path)) == 1
+    assert "failed" in lines[-1] and "EIA-861M file is used" in lines[-1]
+    with pytest.raises(FileExistsError):
+        E.attempt_match(tmp_path, FAKE, session=never, sha=sha, **QUIET)
+
+
+def test_without_a_key_no_attempt_is_made(tmp_path):
+    lines, never = [], Session([])
+    assert E.refresh_step(tmp_path, log=lines.append, session=never) == (False, {})
+    assert never.calls == [] and not E.attempts_path(tmp_path).exists()
+    assert "no attempt" in lines[0] and E.KEY_VAR in lines[0]
+
+
+def test_attempt_reasons_never_hold_the_key_or_a_url():
+    refused = E.EIAError(E.scrub(f"HTTP 403: {AKAMAI}"[:300], FAKE))
+    assert E.no_result_reason(refused, FAKE) == "refused: HTTP 403 (Access Denied)"
+    coded = E.EIAError('HTTP 403: {"error": {"code": "API_KEY_INVALID", "message": "no such key"}}')
+    assert E.no_result_reason(coded) == "refused: HTTP 403 (API_KEY_INVALID)"
+    net = ConnectionError(f"Max retries exceeded with url: /v2/electricity/retail-sales/data/?api_key={FAKE}&x=1")
+    for exc in (net, ValueError(f"see https://api.eia.gov/v2/?api_key={FAKE} and www.eia.gov/opendata")):
+        r = E.no_result_reason(exc, FAKE)
+        assert r.startswith("error: ") and "[url]" in r
+        for bad in (FAKE, "api_key", "http", "www."):
+            assert bad not in r, (bad, r)
+    assert len(E.plain("x " * 500)) <= 200
+
+
+def test_the_attempts_file_is_appended_and_an_unreadable_one_is_kept_aside(tmp_path):
+    E.record_attempt(tmp_path, {"outcome": "no result"})
+    E.record_attempt(tmp_path, {"outcome": "pass"})
+    assert [a["outcome"] for a in E.load_attempts(tmp_path)] == ["no result", "pass"]
+    E.attempts_path(tmp_path).write_text("{not json", encoding="utf-8")
+    assert E.load_attempts(tmp_path) == []
+    E.record_attempt(tmp_path, {"outcome": "fail"})
+    assert [a["outcome"] for a in E.load_attempts(tmp_path)] == ["fail"]
+    assert E.attempts_path(tmp_path).with_suffix(".unreadable").read_text(encoding="utf-8") == "{not json"
+
+
+def test_the_refresh_makes_the_attempt_before_the_other_downloads(tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location("refresh_data", ROOT / "scripts" / "refresh_data.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    for name in ("LIVE", "NEW", "PREV"):                              # never the real data folders
+        monkeypatch.setattr(mod, name, tmp_path / name.lower())
+    monkeypatch.setattr(mod, "DATA", tmp_path)
+    monkeypatch.setattr(mod, "LOCK", tmp_path / "refresh.lock")
+    monkeypatch.setattr(mod, "PUBLIC_RAW", tmp_path / "raw")
+    monkeypatch.setattr(mod, "alpaca_step", lambda: None)
+    monkeypatch.setattr(mod.adjcheck, "refresh", lambda folder, log: None)
+
+    def stop(*a, **k):
+        raise RuntimeError("stop before the build")
+
+    monkeypatch.setattr(mod, "build", stop)
+    monkeypatch.setattr(sys, "argv", ["refresh_data.py", "--no-fred"])
+    order = []
+    monkeypatch.setattr(S, "fetch_all", lambda raw, fred, log, eia_861m: order.append(("downloads", eia_861m)) or {})
+    monkeypatch.setattr(S, "write_fetch_log", lambda raw, entries: order.append(("fetch log", sorted(entries))))
+    for skip_file in (True, False):
+        order.clear()
+        monkeypatch.setattr(E, "refresh_step", lambda raw, log, s=skip_file:
+                            order.append("eia") or (s, {E.ATTEMPT_KEY: {"status": "passed"}}))
+        assert mod.main() == 1                                         # stopped at the build
+        assert order == ["eia", ("downloads", not skip_file), ("fetch log", [E.ATTEMPT_KEY])]
+    assert not (tmp_path / "refresh.lock").exists()

@@ -234,7 +234,8 @@ def build(out: Path, raw: Path = PUBLIC_RAW, samples: Path | None = SAMPLES,
     sales, elec = eia_api.electricity_sales(raw)
     source("eia_861m", elec["path"], _end(sales), (elec["fetch_key"],), note=elec["note"])
     man["sources"]["eia_861m"]["via"] = elec["via"]
-    man["electricity_source"] = {"via": elec["via"], "rule": elec["rule"], "note": elec["note"]}
+    man["electricity_source"] = {"via": elec["via"], "rule": elec["rule"], "note": elec["note"],
+                                 "match_attempts": elec["attempts"]}     # every attempt at the match test
     gaps = {"fed_gsw": _max_gap(gsw["10.0"].dropna().index), "treasury_nominal": _max_gap(nom["10 Yr"].dropna().index),
             "treasury_real": _max_gap(real["10 YR"].dropna().index), "eia_wti": _max_gap(wti.index)}
     man["checks"]["max_gap_days_since_2003"] = gaps

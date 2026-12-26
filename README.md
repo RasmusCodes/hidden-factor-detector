@@ -30,7 +30,7 @@ python -m venv .venv
 .venv\Scripts\activate            # Windows; source .venv/bin/activate elsewhere
 pip install -r requirements.txt
 pip install --no-deps -e .
-python -m pytest                   # 198 tests, about 2 minutes
+python -m pytest                   # 206 tests, about 2 minutes
 python -u scripts/refresh_data.py  # download the public data and build the factor library
 streamlit run app/dashboard.py --server.port 8897
 ```
@@ -79,14 +79,19 @@ terminal) ends at the last French month; rates, breakevens and oil run further.
 Electricity sales: since the run of 2026-12-24, www.eia.gov refuses the EIA-861M file download (HTTP
 403), so with the file the series ends at 2026-09. EIA's API v2 serves the same data with a free key
 ([EIA key](#eia-key)).
-- **The match test:** whether the API replaces the file is decided once, by the match test fixed in
-  [docs/eia_api_rule.md](docs/eia_api_rule.md) (`python -u scripts/eia_api_match_test.py`). The API's
-  sum over the 50 states and DC must match the stored file from 2010-01 to 2026-09: within 0.1% in
-  the months the file marks Final, and within 2% in its Preliminary months, which EIA revises.
+- **The match test:** whether the API replaces the file is decided by the match test fixed in
+  [docs/eia_api_rule.md](docs/eia_api_rule.md). The API's sum over the 50 states and DC must match the
+  stored file from 2010-01 to 2026-09: within 0.1% in the months the file marks Final, and within 2%
+  in its Preliminary months, which EIA revises.
+- **Retried weekly:** while the test has no result and the key is set, each weekly refresh makes one
+  attempt at it, sending each request once. If EIA refuses the requests, or the answer cannot be
+  read, the refresh keeps the file and tries again the next week. A pass switches the series to the
+  API in the same run; a fail keeps the file for good. The refresh log and the manifest record every
+  attempt. `python -u scripts/eia_api_match_test.py` makes the same attempt by hand.
 - **After a pass:** the refresh downloads the series from the API whenever the key is set, and no
   longer downloads the file.
-- **Without a key, or before a pass:** the refresh downloads the file as before, and a failed download
-  keeps the previous copy. The log says why the API was not used.
+- **Without a key, before a pass, or after a fail:** the refresh downloads the file as before, and a
+  failed download keeps the previous copy. The log says why the API was not used.
 
 Local-only prices: the S&P 500 stock panel (behind SEMIS, AI_INFRA, POWER, the GICS sector factors and
 the 20-stock sample) and SPY, IWF, IWD (behind MKT_SPY and GROWTH) came from Yahoo, whose robots.txt
@@ -168,20 +173,24 @@ disallows scripts.
      manifest name only where the key was found.
    - **Never:** put the key itself in this repository or on a command line. To remove it, set the
      variable to `$null` with the same command, or empty the setting file or the dotenv file.
-4. Run the match test once: `python -u scripts/eia_api_match_test.py`.
+4. Nothing else is needed: each weekly refresh makes one attempt at the match test until the test has
+   a result. To make the same attempt by hand: `python -u scripts/eia_api_match_test.py`.
 
    | Exit code | Meaning |
    |---|---|
    | 0 | pass |
    | 1 | fail |
-   | 2 | download error (nothing saved, so it can run again) |
+   | 2 | no result: refused, or a download or parse error (no result saved, so it is tried again) |
    | 3 | no key |
 
-   Once a result exists, the script only reports it.
+   Every attempt is recorded in `data/raw/public/eia/api_match_attempts.json` and in the manifest
+   (`electricity_source.match_attempts`), with a short reason that never holds the key or a URL. Once a
+   result exists, the script only reports it, and the refresh makes no more attempts.
 
 EIA returns at most 5,000 rows a request. The code asks for 5-year blocks, about four requests a run,
-at least a second apart, and backs off on rate-limit replies. EIA asks API users to stay under about
-9,000 requests an hour and 5 a second.
+at least a second apart. The weekly download after a pass backs off on rate-limit replies; an attempt
+at the match test sends each request once. EIA asks API users to stay under about 9,000 requests an
+hour and 5 a second.
 
 ### Alpaca keys
 
@@ -294,7 +303,7 @@ src/hfd/      engine (linalg, pca, nfactors, rotation, subspace, robust, fa, bay
 app/          Streamlit dashboard and Plotly chart builders
 web/          static web terminal (JavaScript engine port, SVG charts, public-data bundle, parity test)
 scripts/      data refresh and build, proxy test, experiments, analysis, figures, web export
-tests/        198 tests (engine checked against numpy / scipy / scikit-learn / statsmodels; parsers and
+tests/        206 tests (engine checked against numpy / scipy / scikit-learn / statsmodels; parsers and
               downloads tested offline with mocked responses, no keys needed)
 reports/      pre-registration, experiment reports, figures
 samples/      public sample data (Ken French industries)

@@ -10,10 +10,14 @@ Steps:
  1. Download every public source into data/raw/public (hfd.sources.fetch_all), including the two
     Wikipedia pages with the S&P 500 membership. A failed download keeps the previous copy;
     data/raw/public/fetch_log.json records each attempt and the last success.
-    Electricity sales (hfd.eia_api, docs/eia_api_rule.md): once the EIA API match test has passed and
-    a key is set (EIA_API_KEY), they come from EIA's API v2 instead of the EIA-861M file, which is
-    then not downloaded. Without a key, or before the test has passed, the file is downloaded as
-    before (a failed download keeps the previous copy), and the log says why the API was not used.
+    Electricity sales (hfd.eia_api, docs/eia_api_rule.md), handled first: while the EIA API match test
+    has no result and a key is set (EIA_API_KEY), the run makes one attempt at it, sending each request
+    once. A pass switches the series to EIA's API v2 in this run; a fail keeps the EIA-861M file for
+    good; no result (refused, or a download or parse error) keeps the file, and the next run tries
+    again. Each attempt is logged and recorded (data/raw/public/eia/api_match_attempts.json, the fetch
+    log and the manifest). Once the test has passed and a key is set, the series comes from the API
+    and the file is not downloaded. In every other case the file is downloaded as before (a failed
+    download keeps the previous copy), and the log says why the API was not used.
  2. Alpaca (hfd.alpaca.refresh): only when both keys are set (APCA_API_KEY_ID, APCA_API_SECRET_KEY)
     and the overlap test of docs/alpaca_overlap_rule.md has passed for the configured feed
     (HFD_ALPACA_FEED: iex by default, sip with a full account), download the S&P 500 members, pending
@@ -214,15 +218,11 @@ def main() -> int:
     try:
         say(f"refresh started ({'offline' if a.offline else 'downloading'}; root {ROOT})")
         if not a.offline:
-            eia_on, eia_why = eia_api.use_api(PUBLIC_RAW)
-            entries = S.fetch_all(PUBLIC_RAW, fred=not a.no_fred, log=say, eia_861m=not eia_on)
-            if eia_on:                                 # electricity sales from EIA's API v2
-                entries.update(eia_api.refresh(PUBLIC_RAW, log=say))
-            elif eia_api.api_copy_in_use(PUBLIC_RAW):  # passed before, but no key now: the stored copy stays
-                say(f"  eia api: {eia_why}; the stored API copy stays in use")
-                entries.update(eia_api.not_refreshed(PUBLIC_RAW, eia_why))
-            else:
-                say(f"  eia api: {eia_why}; the EIA-861M file is used (a failed download keeps the previous copy)")
+            # electricity sales first: the week's attempt at the EIA API match test decides whether the
+            # EIA-861M file is downloaded in this run (docs/eia_api_rule.md, "Weekly retry")
+            eia_skip_file, eia_entries = eia_api.refresh_step(PUBLIC_RAW, log=say)
+            entries = S.fetch_all(PUBLIC_RAW, fred=not a.no_fred, log=say, eia_861m=not eia_skip_file)
+            entries.update(eia_entries)
             S.write_fetch_log(PUBLIC_RAW, entries)
             failed = sorted(k for k, e in entries.items() if e["status"] == "failed")
             upd = sorted(k for k, e in entries.items() if e["status"] == "updated")
