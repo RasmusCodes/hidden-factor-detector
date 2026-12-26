@@ -50,7 +50,7 @@ regular NYSE holidays (`hfd.sources.nyse_days`; unscheduled closures are not kno
 |---|---|---|---|
 | CRSP daily and monthly stock file, S&P 500 ever-members, point-in-time membership, delisting returns | WRDS (via the statarb project's build) | 1962-01 .. 2024-12 | E1-E5 (licensed) |
 | SPY, IWF, IWD (stored as log returns of the adjusted close; the build converts them to simple returns, exp(r) - 1) | Yahoo (contagion-lab cache), copied to `data/raw/local/yahoo_frozen`; then Alpaca | 1999/2000 .. 2026-11-12, then Alpaca | MKT_SPY, GROWTH, and SPY in every basket and sector factor |
-| S&P 500 current/recent members' daily total returns (simple; two unadjusted spin-off days replaced, [spinoff_days.md](spinoff_days.md); COR's 12 CoreSite dividend days replaced, [frozen_cor_days.md](frozen_cor_days.md)) | Yahoo (statarb free panel), copied to `data/raw/local/yahoo_frozen`; then Alpaca | 1995 .. 2026-11-12, then Alpaca | SEMIS, AI_INFRA, POWER, GICS sector factors, C1, local 20-stock sample |
+| S&P 500 current/recent members' daily total returns (simple; two unadjusted spin-off days replaced by their listed-terms returns, [spinoff_days.md](spinoff_days.md); COR's 12 CoreSite dividend days replaced, [frozen_cor_days.md](frozen_cor_days.md)) | Yahoo (statarb free panel), copied to `data/raw/local/yahoo_frozen`; then Alpaca | 1995 .. 2026-11-12, then Alpaca | SEMIS, AI_INFRA, POWER, GICS sector factors, C1, local 20-stock sample |
 
 Every local factor is a daily simple return: MKT_SPY = SPY - RF, GROWTH = IWF - IWD, and each basket
 or GICS sector factor = the equal-weighted mean of its members' returns (on days with at least three
@@ -115,7 +115,8 @@ So every Alpaca day after 2026-11-12 is checked each week, in step 3 of the refr
   - a spurious record that Alpaca applies as listed (LMT 2021-03-09) passes;
   - so does a spin-off that Alpaca neither lists nor applies, an error under 0.25 points, and on an
     applied spin-off's day an error under 1 point;
-  - days before 2026-11-13 are not checked, apart from the joiners' history.
+  - days before 2026-11-13 are not checked, apart from the joiners' history and the frozen panel's two
+    replaced spin-off days (the spin-off rule's Amendment 2, below).
 
 The WTI front-month futures series (Yahoo CL=F, contagion-lab cache) that OIL used to be was retired on
 2026-12-16: EIA stopped publishing NYMEX futures prices after 2024-04-05, and Yahoo disallows scripts,
@@ -164,6 +165,17 @@ days; the copy of 2026-12-24 is kept as it was. Against that copy, only the 12 C
 G:Health Care on those days change. Against the original vintage, 14 panel values change: the two
 spin-off days and the 12 COR days. C1 was rerun on the new copy (`reports/C1_ai_factor_case.md`,
 "Correction, 2026-12-26"). The weekly build applies the same 12 days.
+
+**Correction, 2026-12-26 (second).** The two spin-off days carried Alpaca's adjusted return, which on
+both days is 1 point or more from the return their listed terms give (the adjustment check's
+Addendum 2, [alpaca_adjustment_check.md](alpaca_adjustment_check.md)). Amendment 2 of the spin-off rule
+puts them through that check: `scripts/value_spinoff_days.py` (Alpaca keys) writes the checked values,
+locally, and both days now carry the listed-terms return ([spinoff_days.md](spinoff_days.md)).
+`scripts/correct_vintage.py` now writes `data/vintages/research-2026-11-28-corrected-2026-12-26b`; the
+earlier copies are kept as they were. Against the copy of 2026-12-26, only the two panel values and two
+sector factors on those days change: Consumer Discretionary on 2026-04-01 and Communication Services on
+2026-10-14. C1 was rerun on the new copy (`reports/C1_ai_factor_case.md`, "Correction, 2026-12-26
+(second)"). The weekly build applies the same two values.
 
 What the first refresh (2026-12-14) changed against the vintage, on common dates:
 

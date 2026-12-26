@@ -344,7 +344,8 @@ as this addendum computes it:
   DHR 2023-10-02, MMM 2024-04-01, GE 2024-04-02, DD 2025-11-03 and BDX 2026-02-10. Alpaca's adjustment
   counts each once, and so does the check.
 - None of these days is in the check's spans: they are before 2026-11-13 and none is a joiner's.
-  Nothing in the build changes for them.
+  The check itself changes nothing in the build for them. APTV's and SKYD's days are changed by the
+  spin-off rule instead (see "Limits" below).
 
 So at 1 point, 14 of the 24 applied spin-offs of 2020-2026 would have been flagged: 13 off their listed
 terms and one that cannot be valued. Alpaca's spin-off days usually differ from the listed-terms return

@@ -109,3 +109,7 @@ What changes:
   and G:Materials.
 - No published number changes. The reports use the research vintage and its corrected copies, which
   end on 2026-11-12. The web bundle exported after the run is identical to the published one.
+
+Later on 2026-12-26, the frozen panel's two replaced spin-off days, APTV 2026-04-01 and SKYD 2026-10-14,
+were put through the same check under the spin-off rule's Amendment 2. Both were flagged and take the
+listed-terms return ([spinoff_days.md](spinoff_days.md)). That run is recorded there, not here.

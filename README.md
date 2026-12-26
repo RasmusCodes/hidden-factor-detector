@@ -30,7 +30,7 @@ python -m venv .venv
 .venv\Scripts\activate            # Windows; source .venv/bin/activate elsewhere
 pip install -r requirements.txt
 pip install --no-deps -e .
-python -m pytest                   # 177 tests, about 2 minutes
+python -m pytest                   # 178 tests, about 2 minutes
 python -u scripts/refresh_data.py  # download the public data and build the factor library
 streamlit run app/dashboard.py --server.port 8897
 ```
@@ -114,14 +114,16 @@ checked. The first run flagged and replaced RKT 2025-03-20, a special dividend a
 out ROIV's bars from before Roivant listed (the SPAC's).
 
 Since Addendum 2 (2026-12-26), the check also tests the size of applied spin-offs. Its first run
-replaced IP 2026-12-07, the spin-off of SMDS.
+replaced IP 2026-12-07, the spin-off of SMDS. The same test, run once under the spin-off rule's
+Amendment 2, flagged the frozen panel's two replaced spin-off days, APTV 2026-04-01 and SKYD
+2026-10-14; both now take their listed-terms returns ([docs/spinoff_days.md](docs/spinoff_days.md)).
 
 What it cannot catch (the rule note lists every limit):
 
 - a spurious dividend record that Alpaca applies as listed (LMT 2021-03-09);
 - a spin-off that Alpaca neither lists nor applies;
 - errors under 0.25 points, or under 1 point on an applied spin-off's day;
-- anything before 2026-11-13 other than the joiners' history.
+- anything before 2026-11-13 other than the joiners' history and those two spin-off days.
 
 The weekly log and the manifest list flagged days by date, ticker and kind; their Alpaca values stay in
 a local file.
@@ -180,8 +182,10 @@ The published results were computed on a frozen copy of the 2026-11-28 build,
 rerun the experiments on it, set `HFD_PROCESSED` to that folder first. Two errors in its local factors
 and stock panel were corrected on 2026-12-24 (log and simple returns mixed; two unadjusted spin-off
 days), and a third on 2026-12-26 (CoreSite Realty's dividends on 12 days of COR, Cencora,
-[docs/frozen_cor_days.md](docs/frozen_cor_days.md)). C1 now uses the corrected copy
-`data/vintages/research-2026-11-28-corrected-2026-12-26`, which `python -u scripts/correct_vintage.py`
+[docs/frozen_cor_days.md](docs/frozen_cor_days.md)). Later that day the two spin-off days moved from
+Alpaca's adjusted return to the return their listed terms give
+([docs/spinoff_days.md](docs/spinoff_days.md), Amendment 2). C1 now uses the corrected copy
+`data/vintages/research-2026-11-28-corrected-2026-12-26b`, which `python -u scripts/correct_vintage.py`
 makes from the same inputs ("Corrections" in [reports/REPORT.md](reports/REPORT.md)).
 
 Dashboard tabs: portfolio summary; factor exposures with Newey-West errors and variance
@@ -205,10 +209,11 @@ python scripts/run_e3_drawdowns.py --stage ar_ind    # E3
 python scripts/run_e3_drawdowns.py --stage ar_crsp
 python scripts/run_e3_drawdowns.py --stage eval
 python scripts/run_e4_construction.py                # E4 stocks (+ --universe ind, --cov-days 504, --k 3, --k 10)
-python -u scripts/find_spinoff_days.py               # Alpaca keys: the values of the replaced spin-off days (local)
+python -u scripts/find_spinoff_days.py               # Alpaca keys: the replaced spin-off days and Alpaca's values (local)
+python -u scripts/value_spinoff_days.py              # Alpaca keys: those days checked against their listed terms (local)
 python -u scripts/fix_frozen_cor.py                  # the values of COR's 12 corrected days, from the Yahoo cache (local)
 python -u scripts/correct_vintage.py                 # the corrected copy C1 uses (corrections of 2026-12-24 and -26)
-set HFD_PROCESSED=data\vintages\research-2026-11-28-corrected-2026-12-26
+set HFD_PROCESSED=data\vintages\research-2026-11-28-corrected-2026-12-26b
 python scripts/run_c1_case.py                        # case study C1
 python scripts/analyze.py                            # pre-registered statistics -> results/tables, key_numbers.json
 python scripts/make_figures.py                       # reports/figures
@@ -238,7 +243,7 @@ src/hfd/      engine (linalg, pca, nfactors, rotation, subspace, robust, fa, bay
 app/          Streamlit dashboard and Plotly chart builders
 web/          static web terminal (JavaScript engine port, SVG charts, public-data bundle, parity test)
 scripts/      data refresh and build, proxy test, experiments, analysis, figures, web export
-tests/        177 tests (engine checked against numpy / scipy / scikit-learn / statsmodels; parsers and
+tests/        178 tests (engine checked against numpy / scipy / scikit-learn / statsmodels; parsers and
               downloads tested offline with mocked responses, no keys needed)
 reports/      pre-registration, experiment reports, figures
 samples/      public sample data (Ken French industries)

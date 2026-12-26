@@ -22,8 +22,8 @@ so **C1 is not supported**. The placebo part held (largest |corr| 0.29).
 
 Other baskets in the test window: POWER -0.30 / -0.53 / -0.50; SEMIS -0.53 / -0.10 / +0.30.
 
-The numbers on this page are from the corrected rerun of 2026-12-26 (see the corrections at the end);
-the verdict did not change.
+The numbers on this page are from the second corrected rerun of 2026-12-26 (see the corrections at the
+end); the verdict did not change.
 Market plus sectors explain a median 42% of a stock's daily variance in the test window (45% in
 the placebo window).
 
@@ -90,7 +90,8 @@ are the same.
    simple returns, like the stock returns they are compared with.
 2. **Two spin-off days left unadjusted.** Yahoo booked the price drop of APTV on 2026-04-01 and of
    SKYD on 2026-10-14 as a loss, without the value of what was distributed (VGNT shares, SKYD-WS
-   warrants). Both days now carry Alpaca's adjusted return (`docs/spinoff_days.md`).
+   warrants). Both days now carry Alpaca's adjusted return (`docs/spinoff_days.md`). Since the second
+   correction of 2026-12-26 (below), they carry the returns their listed terms give.
 
 Every number on this page that changed at the precision shown (old -> new):
 
@@ -134,5 +135,31 @@ it was applied (`docs/frozen_cor_days.md`). The case study was rerun on a new co
   - the timeline's largest |corr| in 15 windows, by at most 0.0006 (0.4260 -> 0.4266 in the window
     ending 2021-10-04);
   - the count of components above the edge in the window ending 2021-01-04, from 17 to 16.
+
+  Every one of them, old -> new, is listed in [REPORT.md, "Corrections"](REPORT.md#corrections).
+
+## Correction, 2026-12-26 (second)
+
+The two spin-off days of the correction of 2026-12-24 carried Alpaca's adjusted return. Alpaca's
+adjustment on both days turned out to be 1 point or more from the return the listed terms give: the
+parent's price return plus the value of what was distributed (VGNT shares, SKYD-WS warrants) at its close
+on the ex-date. Under Amendment 2 of the spin-off rule, committed before the two days were checked
+(`docs/spinoff_days.md`), both days now carry that listed-terms return. The case study was rerun on a
+new corrected copy, `data/vintages/research-2026-11-28-corrected-2026-12-26b`, which holds all three
+corrections.
+
+- **Scope.** Both days, 2026-04-01 and 2026-10-14, fall in the test window. The rolling windows ending
+  2026-04-13, 2026-07-14 and 2026-10-12 hold at least one of them; the placebo window holds neither.
+  The sample portfolio's regression uses neither stock and none of the factors that change, so it is
+  unchanged. Its exposures to RPC1 and RPC3 by sector, not shown on this page, move by 0.0001 at most.
+- **Verdict.** Unchanged: the test part fails (best |corr| 0.557) and the placebo part holds (0.29).
+- **This page.** No number changes at the precision shown, including the timeline ranges, the last
+  window (0.64) and the 13-17 count range. RPC1's and RPC2's 30 largest loadings are the same names.
+  The figure above is redrawn from the rerun; its line moves by less than a pixel.
+- **Web bundle.** It stores six decimals, and 12 values change there, plus an order:
+  - the nine test-window correlations, by at most 0.0006 (POWER with RPC3, -0.5002 -> -0.4997);
+  - the timeline's largest |corr| in the three windows above, by at most 0.00011 (0.4930 -> 0.4929 in
+    the window ending 2026-04-13);
+  - in RPC2's list of 30 names, three neighbouring pairs swap places.
 
   Every one of them, old -> new, is listed in [REPORT.md, "Corrections"](REPORT.md#corrections).

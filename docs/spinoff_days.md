@@ -117,6 +117,20 @@ Two days are replaced (`hfd.spinoffs.DAYS`):
 | 2026-04-01 | APTV | spin-off of VGNT; Yahoo booked the unadjusted price drop |
 | 2026-10-14 | SKYD | spin-off of SKYD-WS (warrants); Yahoo booked the unadjusted price drop |
 
+**Amendment 2, run of 2026-12-26** (commit `3127d54` holds the amendment; IEX feed, 9 requests). Both days
+were flagged, as expected: on each, Alpaca's return is 1 point or more from the return the listed terms
+give. Both now carry the listed-terms return instead of Alpaca's value:
+
+| Date | Ticker | Check | In the build |
+|---|---|---|---|
+| 2026-04-01 | APTV | spin-off adjustment off its listed terms; spin-off of VGNT | listed-terms return |
+| 2026-10-14 | SKYD | spin-off adjustment off its listed terms; spin-off of SKYD-WS | listed-terms return |
+
+In the build and in the research vintage's corrected copy, only these two panel values change, and
+through them two sector factors on those days: Consumer Discretionary on 2026-04-01 and Communication
+Services on 2026-10-14. What that changes in the published results is listed in
+[REPORT.md](../reports/REPORT.md), "Corrections".
+
 The frozen panel also books CTVA 2026-10-01 (spin-off of VYLR) unadjusted. No local series uses CTVA:
 it left the index before 2026-11-12, so the day is not replaced.
 

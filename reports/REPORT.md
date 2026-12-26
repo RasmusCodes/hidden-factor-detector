@@ -66,7 +66,8 @@ They touch C1 and the local factor library only: H1-H4 and E1-E5 use CRSP and th
    now use simple returns (`hfd.build.local_factors`, tested in `tests/test_local_factors.py`).
 2. **Unadjusted spin-off days in the Yahoo stock panel.** APTV on 2026-04-01 and SKYD on 2026-10-14
    now carry Alpaca's adjusted returns, found by a rule written down before the comparison
-   ([spinoff_days.md](../docs/spinoff_days.md), tested in `tests/test_spinoffs.py`).
+   ([spinoff_days.md](../docs/spinoff_days.md), tested in `tests/test_spinoffs.py`). Since the second
+   correction of 2026-12-26 (below), they carry the returns their listed terms give.
 
 The research vintage is kept as it was; C1 was rerun on a corrected copy
 (`research-2026-11-28-corrected-2026-12-24`, made by `scripts/correct_vintage.py`). Every changed
@@ -133,6 +134,42 @@ value, old -> new:
 
 In the window ending 2021-01-04, the count of residual components above the Marchenko-Pastur edge
 moves from 17 to 16. The range across all windows stays 13-17.
+
+**2026-12-26, second correction.** The two spin-off days of the correction of 2026-12-24 carried
+Alpaca's adjusted return. Later on 2026-12-26 the Alpaca adjustment check was extended to test an
+applied spin-off against its listed terms: the parent's price return plus the value distributed (the
+new company's close on the ex-date times the share ratio) as a share of the previous close. Its
+calibration found Alpaca's adjustment 1 point
+or more from that return on both days. Under Amendment 2 of the spin-off rule, committed before the two
+days were checked ([spinoff_days.md](../docs/spinoff_days.md)), both were flagged and now carry the
+listed-terms return. C1 was rerun on a new corrected copy, `research-2026-11-28-corrected-2026-12-26b`,
+which holds all three corrections; the earlier copies are kept.
+
+- **Unchanged:** the C1 verdict (not supported), and every number on this page, in the C1 report and
+  on the web page at the precision shown ([details](C1_ai_factor_case.md#correction-2026-12-26-second)).
+- **Public-proxy tests:** rerun, every value unchanged (no basket or proxy holds APTV or SKYD).
+- **Overlap test, P6:** unchanged, lowest correlation 0.998049 (bar 0.995). The test leaves out days
+  with a distribution above 5% from both sources, and both days are among them. This is a check, not a
+  new test.
+- **Weekly build:** it applies the same two values. It feeds only the local dashboard, not the reports
+  or the web bundle.
+
+What changes is in the web bundle, which stores six decimals. Every changed value, old -> new:
+
+| C1 test window, 2023-01-03 .. 2026-11-12 | Old | New |
+|---|---|---|
+| corr(AI_INFRA, RPC1 / RPC2 / RPC3) | -0.557261 / -0.433972 / -0.022826 | -0.557174 / -0.434014 / -0.022450 |
+| corr(POWER, RPC1 / RPC2 / RPC3) | -0.297567 / -0.528423 / -0.500245 | -0.297517 / -0.528923 / -0.499701 |
+| corr(SEMIS, RPC1 / RPC2 / RPC3) | -0.534354 / -0.096159 / 0.302372 | -0.534359 / -0.095891 / 0.302583 |
+
+| C1 timeline, window ending | Largest abs. corr, old | New |
+|---|---|---|
+| 2026-04-13 | 0.492959 | 0.492852 |
+| 2026-07-14 | 0.537906 | 0.537892 |
+| 2026-10-12 | 0.641383 | 0.641368 |
+
+RPC2's 30 largest loadings are the same names. Three neighbouring pairs swap places in their order:
+GE and NRG, MCK and TT, HLT and IRM.
 
 ## Not done / limitations
 
