@@ -94,6 +94,33 @@ used for this series.
   | 2 | download or parse error (no result written, so it can be run again) |
   | 3 | no key |
 
+## Weekly retry (added 2026-12-27, before the second attempt)
+
+The first attempt, run by hand on 2026-12-27 (local time; 22:21 UTC on 2026-12-26), got nothing to
+compare. api.eia.gov refused its first request with HTTP 403, so the script stopped with exit code 2
+and wrote no result. From the next run
+on, the weekly refresh runs the test itself until it has a result. This changes when the test runs,
+not what it tests: the data compared, the criteria and the tolerances above stay as they are.
+
+- **When:** in each refresh that downloads, before the other downloads, while no result exists and a
+  key is set. Without a key there is no attempt, and the log says so.
+- **One attempt per run:** each request of an attempt is sent once, with no retries inside the run.
+  The first refusal or error ends the attempt. An attempt makes at most four requests, at least a
+  second apart. A run of the script by hand makes the same single attempt.
+- **Outcomes:**
+
+  | Exit code | Outcome | What the refresh does |
+  |---|---|---|
+  | 2 | no result: the requests were refused, or the download or its parsing failed | Keeps the file source: the file download runs as before, and a failed download keeps the previous copy. Logs the attempt, writes no result, and tries again in the next week's run. |
+  | 0 | pass | Switches to the API in the same run. The rows the attempt downloaded become the stored API copy, the file is not downloaded, and that run's build uses the API copy. |
+  | 1 | fail | Records the result and keeps the file source. The test is never run again (see "What happens on a fail"). |
+
+- **Record:** each attempt is added to `data/raw/public/eia/api_match_attempts.json` (local, like all
+  of `data/`) with its time (UTC), how it ran (weekly refresh or by hand), its outcome and exit code,
+  the number of requests, and a short reason. The reason never holds the key or a URL. The refresh
+  log has one line per attempt, the fetch log keeps the last attempt (`eia_api_match`), and the
+  build's manifest lists them all (`electricity_source.match_attempts`).
+
 ## Key and requests
 
 - **Variable:** the key is `EIA_API_KEY`. It is looked up in the process environment first, then in
