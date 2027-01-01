@@ -5,10 +5,12 @@ __pycache__/
 .pytest_cache/
 *.egg-info/
 
-# this machine's settings (never committed): the path of the Alpaca keys file (README, "Alpaca keys")
-# and of the EIA key file (README, "EIA key")
+# this machine's settings (never committed): the path of the Alpaca keys file (README, "Alpaca keys"),
+# of the EIA key file (README, "EIA key"), and the personal leak-scan patterns of the weekly publish
+# (docs/web_publish_rule.md)
 /alpaca_keys_path.txt
 /eia_key_path.txt
+/leak_patterns.txt
 
 # data: row-level CRSP / Yahoo / FRED copies are never committed (licence / redistribution terms)
 /data/

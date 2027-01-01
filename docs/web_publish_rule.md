@@ -154,7 +154,8 @@ ships the newest bundle. The restored data files can be re-exported at any time 
 
 ## Record
 
-Each run writes one record in three places:
+Each run that gets the lock writes one record in three places (a run that finds the lock held only logs
+a line, since it touches nothing):
 - `data/web_publish_attempts.json` (git-ignored), appended;
 - `data/processed/manifest.json`, under `web_publish`;
 - `logs/refresh.log`, as the run's lines.

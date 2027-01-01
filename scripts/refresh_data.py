@@ -37,7 +37,8 @@ Steps:
  7. Update the tracked sample samples/industries49_returns.csv (and the local 20-stock sample).
  8. Re-export the web bundle (scripts/export_web.py): web/data/bundle.js and web/test/golden.json.
 
-Publishing (git push, website) stays a separate, manual step. The published research results were
+Publishing is a separate step: the weekly task runs scripts/publish_web.py after a refresh that exited 0
+(docs/web_publish_rule.md); a refresh run by hand publishes nothing. The published research results were
 computed on the frozen vintage data/vintages/research-2026-11-28, which a refresh never touches.
 
 Exit code 0 when the new build is in place (some downloads may have failed: see the summary), 1 when

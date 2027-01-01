@@ -18,5 +18,5 @@ $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoi
 $principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited
 Register-ScheduledTask -TaskName "hfd data refresh" -Action $action -Trigger $trigger -Settings $settings `
     -Principal $principal -Force `
-    -Description "Hidden Factor Detector: download public data, rebuild data/processed, re-export web/data (log: logs/refresh.log)" |
+    -Description "Hidden Factor Detector: download public data, rebuild data/processed, re-export web/data, publish it when every check passes (docs/web_publish_rule.md; log: logs/refresh.log)" |
     Select-Object TaskName, State

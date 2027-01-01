@@ -30,7 +30,7 @@ python -m venv .venv
 .venv\Scripts\activate            # Windows; source .venv/bin/activate elsewhere
 pip install -r requirements.txt
 pip install --no-deps -e .
-python -m pytest                   # 206 tests, about 2 minutes
+python -m pytest                   # 234 tests, about 5 minutes
 python -u scripts/refresh_data.py  # download the public data and build the factor library
 streamlit run app/dashboard.py --server.port 8897
 ```
@@ -54,6 +54,27 @@ infrastructure, the equity electricity-demand basket and credit have no public s
 so they stay in the local dashboard; the terminal's Data tab says why and shows each source's end date.
 `scripts/export_web.py` rebuilds the bundle (the refresh runs it); `scripts/sync_website.py` copies it
 to the site.
+
+The live page updates weekly and automatically. After each weekly refresh that exits 0, the task
+publishes the new bundle (`scripts/publish_web.py`, under the rule
+[docs/web_publish_rule.md](docs/web_publish_rule.md)).
+
+- **What goes out.** The repository gets `web/data/bundle.js`, plus `web/test/golden.json` when the data
+  moved. The site gets the terminal's files and the page's stamp. Nothing else goes out.
+- **Checks first.** Every check must pass before anything goes out:
+  - the bundle holds only the allowed public-source series: no Alpaca, CRSP, Yahoo-derived or local-only
+    data, and the research results unchanged;
+  - no configured key appears in it;
+  - the commit (noreply identity, no trailer) passes the same leak scan as the manual publishes, with
+    this machine's personal patterns in the git-ignored `leak_patterns.txt`;
+  - the JavaScript engine matches golden.json on it;
+  - the site update changes only the stamp and the data on the live tree.
+- **Pushes.** The repository push is fast-forward only, and the site update uses `force=false` on the
+  current live head. The live files are then compared byte for byte with what was sent.
+- **Failures.** A failed check stops the run with nothing published. The data files are restored to
+  `HEAD`, the reason is logged, and the next week tries again.
+- **Records.** Each run is recorded in `data/web_publish_attempts.json`, the manifest and
+  `logs/refresh.log`.
 
 ## Refreshing the data
 
@@ -235,7 +256,9 @@ series stay where they are.
 
 Weekly task: `powershell -ExecutionPolicy Bypass -File scripts\register_refresh_task.ps1` registers
 the Windows task "hfd data refresh" (Thursdays 06:40; runs on battery, starts late if the laptop was
-off; log in `logs/refresh.log`). The task never commits, pushes or publishes.
+off; log in `logs/refresh.log`). After a refresh that exits 0, it publishes the new web bundle when
+every check passes ([docs/web_publish_rule.md](docs/web_publish_rule.md)); a refresh run by hand
+publishes nothing.
 
 The published results were computed on a frozen copy of the 2026-11-28 build,
 `data/vintages/research-2026-11-28` (local, like all of `data/`); a refresh never touches it. To
@@ -299,12 +322,14 @@ scripts/build_data.py` rebuilds `data/processed` from the downloaded files witho
 src/hfd/      engine (linalg, pca, nfactors, rotation, subspace, robust, fa, bayes_fa, dfm,
               regression, stats) and portfolio layer (io, factors, exposures, dynamics, qp,
               construction, backtest, shocks, research, paths); data layer (sources, membership,
-              frozen, frozenfix, alpaca, overlap, spinoffs, adjcheck, eia_api, build)
+              frozen, frozenfix, alpaca, overlap, spinoffs, adjcheck, eia_api, build); weekly publish
+              of the web bundle (webpublish)
 app/          Streamlit dashboard and Plotly chart builders
 web/          static web terminal (JavaScript engine port, SVG charts, public-data bundle, parity test)
 scripts/      data refresh and build, proxy test, experiments, analysis, figures, web export
-tests/        206 tests (engine checked against numpy / scipy / scikit-learn / statsmodels; parsers and
-              downloads tested offline with mocked responses, no keys needed)
+tests/        234 tests (engine checked against numpy / scipy / scikit-learn / statsmodels; parsers and
+              downloads tested offline with mocked responses, no keys needed; the weekly publish
+              against a local bare repository and a fake site)
 reports/      pre-registration, experiment reports, figures
 samples/      public sample data (Ken French industries)
 results/      tables/ and key_numbers.json (per-window outputs stay local)
